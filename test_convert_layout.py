@@ -1,0 +1,147 @@
+import unittest
+from convert_layout import convert_text
+
+
+class TestConvertLayout(unittest.TestCase):
+
+    def test_en_to_ru_basic(self):
+        self.assertEqual(convert_text("Ghbdtn"), "Привет")
+
+    def test_ru_to_en_basic(self):
+        self.assertEqual(convert_text("Руддщ"), "Hello")
+
+    def test_uppercase_en_to_ru(self):
+        self.assertEqual(convert_text("GHBDTN"), "ПРИВЕТ")
+
+    def test_uppercase_ru_to_en(self):
+        self.assertEqual(convert_text("РУДДЩ"), "HELLO")
+
+    def test_special_chars_en_to_ru(self):
+        self.assertEqual(convert_text("@"), '"')
+        self.assertEqual(convert_text("#"), "№")
+        self.assertEqual(convert_text("~"), "Ё")
+        self.assertEqual(convert_text("^"), ":")
+        self.assertEqual(convert_text("&"), "?")
+        self.assertEqual(convert_text("{"), "Х")
+        self.assertEqual(convert_text("}"), "Ъ")
+        self.assertEqual(convert_text(":"), "Ж")
+        self.assertEqual(convert_text('"'), "Э")
+        self.assertEqual(convert_text("<"), "Б")
+        self.assertEqual(convert_text(">"), "Ю")
+        self.assertEqual(convert_text("?"), ",")
+
+    def test_special_chars_ru_to_en(self):
+        self.assertEqual(convert_text("№"), "#")
+        self.assertEqual(convert_text("Ж"), ":")
+        self.assertEqual(convert_text("Э"), '"')
+
+    def test_passthrough(self):
+        for ch in "0123456789 \t-=_+*()!%":
+            self.assertEqual(convert_text(ch), ch, f"'{ch}' should pass through unchanged")
+
+    def test_phrase_with_punctuation(self):
+        # Shift+7: EN '&' -> RU '?'
+        self.assertEqual(convert_text("Rfr ltkf&"), "Как дела?")
+        self.assertEqual(convert_text("Как дела?"), "Rfr ltkf&")
+        # Shift+/: EN '?' -> RU ','
+        self.assertEqual(convert_text("Rfr ltkf?"), "Как дела,")
+
+    def test_mixed_text_per_word_swap(self):
+        # Пословная конвертация: каждое слово конвертируется по своему скрипту
+        # Кириллица → ru→en, латиница → en→ru
+        self.assertEqual(convert_text("Привет Ghbdtn"), "Ghbdtn Привет")
+        self.assertEqual(convert_text("Руддщ world"), "Hello цщкдв")
+
+    def test_multiline(self):
+        self.assertEqual(
+            convert_text("Ghbdtn\nvbh"),
+            "Привет\nмир",
+        )
+
+
+    def test_bijection_roundtrip(self):
+        from convert_layout import convert_chars, EN_TO_RU, RU_TO_EN
+        # Каждый символ из EN_TO_RU конвертируется туда и обратно
+        for en_ch, ru_ch in EN_TO_RU.items():
+            self.assertEqual(
+                convert_chars(convert_chars(en_ch, EN_TO_RU), RU_TO_EN),
+                en_ch,
+                f"Roundtrip failed for EN '{en_ch}' -> RU '{ru_ch}'",
+            )
+        # И наоборот
+        for ru_ch, en_ch in RU_TO_EN.items():
+            self.assertEqual(
+                convert_chars(convert_chars(ru_ch, RU_TO_EN), EN_TO_RU),
+                ru_ch,
+                f"Roundtrip failed for RU '{ru_ch}' -> EN '{en_ch}'",
+            )
+
+
+class TestCLIFlags(unittest.TestCase):
+
+    def _run(self, *args, stdin_text=""):
+        import subprocess, sys
+        return subprocess.run(
+            [sys.executable, "convert_layout.py", "--stdin", *args],
+            input=stdin_text, capture_output=True, text=True,
+        )
+
+    def test_direction_en2ru_forces_conversion(self):
+        result = self._run("--direction", "en2ru", stdin_text="Ghbdtn")
+        self.assertEqual(result.stdout, "Привет")
+        # Кириллический текст при force en2ru остаётся как есть (passthrough)
+        result = self._run("--direction", "en2ru", stdin_text="Привет")
+        self.assertEqual(result.stdout, "Привет")
+
+    def test_direction_ru2en_forces_conversion(self):
+        result = self._run("--direction", "ru2en", stdin_text="Руддщ")
+        self.assertEqual(result.stdout, "Hello")
+        # Латиница при force ru2en остаётся как есть (passthrough)
+        result = self._run("--direction", "ru2en", stdin_text="Hello")
+        self.assertEqual(result.stdout, "Hello")
+
+    def test_stdin_with_direction_combined(self):
+        # Смешанный текст + принудительное направление en2ru
+        # Без --direction: "Привет Ghbdtn" → "Ghbdtn Привет" (пословный своп)
+        # С --direction en2ru: всё через en2ru, кириллица passthrough
+        result = self._run("--direction", "en2ru", stdin_text="Привет Ghbdtn")
+        self.assertEqual(result.stdout, "Привет Привет")
+
+    def test_help(self):
+        import subprocess, sys
+        result = subprocess.run(
+            [sys.executable, "convert_layout.py", "--help"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("convert-layout", result.stdout)
+        self.assertIn("--stdin", result.stdout)
+        self.assertIn("--direction", result.stdout)
+
+
+class TestDependencies(unittest.TestCase):
+
+    def test_missing_tool_exits_with_error(self):
+        import subprocess, sys
+        # Запускаем скрипт с PATH, где нет wtype/wl-copy/wl-paste
+        result = subprocess.run(
+            [sys.executable, "convert_layout.py"],
+            capture_output=True, text=True,
+            env={"PATH": "/nonexistent", "HOME": "/tmp", "WAYLAND_DISPLAY": "wayland-0"},
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("не найден", result.stderr)
+
+    def test_missing_wayland_display_exits_with_error(self):
+        import subprocess, sys
+        result = subprocess.run(
+            [sys.executable, "convert_layout.py"],
+            capture_output=True, text=True,
+            env={"PATH": "/usr/bin:/bin", "HOME": "/tmp"},
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("WAYLAND_DISPLAY", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

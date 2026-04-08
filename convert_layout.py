@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Конвертер раскладки клавиатуры QWERTY <-> ЙЦУКЕН."""
+
+import os
+import re
+import sys
+
+
+def _build_mappings() -> tuple[dict[str, str], dict[str, str]]:
+    en_chars = r"""`qwertyuiop[]asdfghjkl;'zxcvbnm,./"""
+    ru_chars = "ёйцукенгшщзхъфывапролджэячсмитьбю."
+
+    en_to_ru: dict[str, str] = {}
+    for e, r in zip(en_chars, ru_chars):
+        en_to_ru[e] = r
+        if e.upper() != e:
+            en_to_ru[e.upper()] = r.upper()
+
+    shifted_pairs = [
+        ('~', 'Ё'), ('@', '"'), ('#', '№'), ('$', ';'),
+        ('^', ':'), ('&', '?'), ('{', 'Х'), ('}', 'Ъ'),
+        (':', 'Ж'), ('"', 'Э'), ('<', 'Б'), ('>', 'Ю'),
+        ('?', ','),
+    ]
+    for e, r in shifted_pairs:
+        en_to_ru[e] = r
+
+    ru_to_en = {v: k for k, v in en_to_ru.items()}
+    return en_to_ru, ru_to_en
+
+
+EN_TO_RU, RU_TO_EN = _build_mappings()
+_EN_TO_RU_TABLE = str.maketrans(EN_TO_RU)
+_RU_TO_EN_TABLE = str.maketrans(RU_TO_EN)
+
+# Символы, однозначно указывающие на русскую раскладку
+# (присутствуют как ключи RU_TO_EN, но не как ключи EN_TO_RU — например, кириллица и №)
+_RU_ONLY_CHARS = frozenset(RU_TO_EN.keys()) - frozenset(EN_TO_RU.keys())
+
+
+def convert_chars(text: str, mapping: dict[str, str]) -> str:
+    return ''.join(mapping.get(ch, ch) for ch in text)
+
+
+def convert_text(text: str, direction: str | None = None) -> str:
+    if direction == "en2ru":
+        return text.translate(_EN_TO_RU_TABLE)
+    if direction == "ru2en":
+        return text.translate(_RU_TO_EN_TABLE)
+    # Автодетекция пословно
+    parts = re.split(r'(\s+)', text)
+    result = []
+    for part in parts:
+        if any(ch in _RU_ONLY_CHARS for ch in part):
+            result.append(part.translate(_RU_TO_EN_TABLE))
+        else:
+            result.append(part.translate(_EN_TO_RU_TABLE))
+    return ''.join(result)
+
+
+def check_dependencies() -> None:
+    import shutil
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        print("Ошибка: WAYLAND_DISPLAY не установлен — нет Wayland-сессии", file=sys.stderr)
+        sys.exit(1)
+    for cmd in ("wtype", "wl-copy", "wl-paste"):
+        if not shutil.which(cmd):
+            print(f"Ошибка: {cmd} не найден. Установите: sudo apt install {cmd}", file=sys.stderr)
+            sys.exit(1)
+
+
+def clipboard_flow(direction: str | None = None, dry_run: bool = False,
+                    fix_layout: bool = False) -> None:
+    import subprocess, time
+
+    copy_delay = float(os.environ.get("CONVERT_LAYOUT_COPY_DELAY", "0.15"))
+    paste_delay = float(os.environ.get("CONVERT_LAYOUT_PASTE_DELAY", "0.05"))
+
+    old_clipboard = subprocess.run(
+        ["wl-paste", "--no-newline"], capture_output=True, text=True,
+    ).stdout
+
+    subprocess.run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+    time.sleep(copy_delay)
+
+    new_clipboard = subprocess.run(
+        ["wl-paste", "--no-newline"], capture_output=True, text=True,
+    ).stdout
+
+    if not new_clipboard:
+        sys.exit(0)
+
+    result = convert_text(new_clipboard, direction=direction)
+
+    if dry_run:
+        sys.stdout.write(result)
+        subprocess.run(["wl-copy"], input=old_clipboard, text=True)
+        return
+
+    subprocess.run(["wl-copy"], input=result, text=True)
+    time.sleep(paste_delay)
+
+    subprocess.run(["wtype", "-M", "ctrl", "-k", "v", "-m", "ctrl"])
+    time.sleep(0.1)
+
+    subprocess.run(["wl-copy"], input=old_clipboard, text=True)
+
+    if fix_layout:
+        subprocess.run(["wtype", "-k", "Caps_Lock"])
+
+
+def main() -> None:
+    import argparse
+    parser = argparse.ArgumentParser(
+        prog="convert-layout",
+        description="Конвертер раскладки клавиатуры QWERTY <-> ЙЦУКЕН",
+    )
+    parser.add_argument("--stdin", action="store_true",
+                        help="читать из stdin, выводить в stdout")
+    parser.add_argument("--direction", choices=["en2ru", "ru2en"],
+                        help="принудительное направление конвертации")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="вывести результат без вставки через wtype")
+    parser.add_argument("--fix-layout", action="store_true",
+                        help="компенсировать тогл раскладки (для Super+CapsLock)")
+    args = parser.parse_args()
+
+    if args.stdin:
+        text = sys.stdin.read()
+        sys.stdout.write(convert_text(text, direction=args.direction))
+    else:
+        check_dependencies()
+        clipboard_flow(direction=args.direction, dry_run=args.dry_run,
+                       fix_layout=args.fix_layout)
+
+
+if __name__ == "__main__":
+    main()
