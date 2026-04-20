@@ -63,9 +63,9 @@ def check_dependencies() -> None:
     if not os.environ.get("WAYLAND_DISPLAY"):
         print("Ошибка: WAYLAND_DISPLAY не установлен — нет Wayland-сессии", file=sys.stderr)
         sys.exit(1)
-    for cmd in ("wtype", "wl-copy", "wl-paste"):
+    for cmd in ("ydotool", "wl-copy", "wl-paste"):
         if not shutil.which(cmd):
-            print(f"Ошибка: {cmd} не найден. Установите: sudo apt install {cmd}", file=sys.stderr)
+            print(f"Ошибка: {cmd} не найден. Установите соответствующий пакет.", file=sys.stderr)
             sys.exit(1)
 
 
@@ -80,7 +80,8 @@ def clipboard_flow(direction: str | None = None, dry_run: bool = False,
         ["wl-paste", "--no-newline"], capture_output=True, text=True,
     ).stdout
 
-    subprocess.run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+    # Ctrl+C через ydotool: 29=ctrl, 46=c
+    subprocess.run(["ydotool", "key", "29:1", "46:1", "46:0", "29:0"])
     time.sleep(copy_delay)
 
     new_clipboard = subprocess.run(
@@ -100,13 +101,15 @@ def clipboard_flow(direction: str | None = None, dry_run: bool = False,
     subprocess.run(["wl-copy"], input=result, text=True)
     time.sleep(paste_delay)
 
-    subprocess.run(["wtype", "-M", "ctrl", "-k", "v", "-m", "ctrl"])
+    # Ctrl+V через ydotool: 29=ctrl, 47=v
+    subprocess.run(["ydotool", "key", "29:1", "47:1", "47:0", "29:0"])
     time.sleep(0.1)
 
     subprocess.run(["wl-copy"], input=old_clipboard, text=True)
 
     if fix_layout:
-        subprocess.run(["wtype", "-k", "Caps_Lock"])
+        # Caps_Lock через ydotool: 58=capslock
+        subprocess.run(["ydotool", "key", "58:1", "58:0"])
 
 
 def main() -> None:
@@ -120,7 +123,7 @@ def main() -> None:
     parser.add_argument("--direction", choices=["en2ru", "ru2en"],
                         help="принудительное направление конвертации")
     parser.add_argument("--dry-run", action="store_true",
-                        help="вывести результат без вставки через wtype")
+                        help="вывести результат без вставки через ydotool")
     parser.add_argument("--fix-layout", action="store_true",
                         help="компенсировать тогл раскладки (для Super+CapsLock)")
     args = parser.parse_args()
