@@ -16,7 +16,11 @@ BACKUP="$DATA/backup"
 
 TRAY_ID="net.local.switcher-tray"
 TRAY_DESKTOP="$TRAY_ID.desktop"
+TRAY_PYTHON="/usr/bin/python3"
 TRAY_SCRIPT="/usr/local/lib/switcher/switcher_tray.py"
+# Командная строка трея целиком (как Exec в .desktop): pgrep/pkill -f не задевают
+# less/редактор с тем же путём. Точки экранированы для регулярки pgrep.
+TRAY_PATTERN="^${TRAY_PYTHON//./\\.} -I ${TRAY_SCRIPT//./\\.}\$"
 AUTOSTART="$CONFIG_HOME/autostart"
 
 CONVERT_DESKTOP="net.local.switcher-convert.desktop"
@@ -118,7 +122,18 @@ edit_caps_option() {
 # --- трей ---
 
 tray_running() {
-    pgrep -u "$EUID" -f "$TRAY_SCRIPT" >/dev/null
+    pgrep -u "$EUID" -f "$TRAY_PATTERN" >/dev/null
+}
+
+# Завершить трей и дождаться выхода (не дольше 2 с). Код 1 — ещё работает.
+kill_tray() {
+    local i
+    pkill -u "$EUID" -f "$TRAY_PATTERN" || true
+    for ((i = 0; i < 20; i++)); do
+        tray_running || return 0
+        sleep 0.1
+    done
+    return 1
 }
 
 start_tray() {
@@ -128,15 +143,17 @@ start_tray() {
         echo "Нет $TRAY_SCRIPT: сначала root-часть (make install)." >&2
         return 0
     fi
-    # Второй экземпляр трей и сам не запустит (lock), проверка — чтобы не плодить процессы.
-    if ! tray_running; then
-        setsid -f /usr/bin/python3 -I "$TRAY_SCRIPT" </dev/null >/dev/null 2>&1
+    # Запущенный трей работает на старом коде до перезахода — перезапустить на новом.
+    if tray_running && ! kill_tray; then
+        echo "Старый трей не завершился за 2 с: новый не запущен, перезайдите в сессию." >&2
+        return 0
     fi
+    setsid -f "$TRAY_PYTHON" -I "$TRAY_SCRIPT" </dev/null >/dev/null 2>&1
 }
 
 stop_tray() {
     rm -f -- "$AUTOSTART/$TRAY_DESKTOP"
-    pkill -u "$EUID" -f "$TRAY_SCRIPT" || true
+    kill_tray || echo "Трей не завершился за 2 с — завершится при выходе из сессии." >&2
 }
 
 install_all() {
@@ -146,7 +163,7 @@ install_all() {
     edit_caps_option remove
     start_tray
 
-    echo "Готово: скрипт KWin $SCRIPT_ID включён, трей Switcher в автозапуске и запущен."
+    echo "Готово: скрипт KWin $SCRIPT_ID включён, трей Switcher в автозапуске и (пере)запущен."
     echo "Pause и Ctrl+Pause убраны (бэкап: $BACKUP), Caps Lock — обычный."
 }
 

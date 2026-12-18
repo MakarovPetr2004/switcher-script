@@ -147,6 +147,51 @@ def test_user_setup_calls_kxkb_options_and_reload():
     assert 'TRAY_ID="net.local.switcher-tray"' in text
 
 
+def _tray_pattern() -> str:
+    """TRAY_PATTERN из user-setup.sh: только строки присваивания, сам скрипт не запускается."""
+    lines = [line for line in (INSTALL / "user-setup.sh").read_text().splitlines()
+             if re.match(r"(TRAY_SCRIPT|TRAY_PYTHON|TRAY_PATTERN)=", line)]
+    out = subprocess.run(["bash", "-c", "\n".join(lines) + '\nprintf %s "$TRAY_PATTERN"'],
+                         capture_output=True, text=True, timeout=2, check=True)
+    return out.stdout
+
+
+def test_tray_pattern_is_anchored():
+    """pgrep/pkill -f не задевают less/редактор с тем же путём (M3)."""
+    pattern = re.compile(_tray_pattern())  # для этого шаблона ERE pgrep и re совпадают
+    tray = "/usr/bin/python3 -I /usr/local/lib/switcher/switcher_tray.py"
+    assert pattern.search(tray)
+    for other in (f"less {tray.split()[-1]}", f"vim {tray.split()[-1]}", f"{tray}.bak",
+                  "/usr/bin/python3 -I /usr/local/lib/switcher/switcher_trayXpy",
+                  f"sh -c {tray}"):
+        assert not pattern.search(other), other
+
+
+def test_tray_processes_found_only_by_pattern():
+    text = (INSTALL / "user-setup.sh").read_text()
+    calls = [line for line in text.splitlines()
+             if re.search(r"\bp(grep|kill)\b", line) and not line.lstrip().startswith("#")]
+    assert calls
+    for line in calls:
+        assert '-f "$TRAY_PATTERN"' in line, line
+
+
+def _function(text: str, name: str) -> str:
+    match = re.search(rf"^{name}\(\) {{\n(.*?)^}}", text, re.S | re.M)
+    assert match, name
+    return match.group(1)
+
+
+def test_install_restarts_running_tray():
+    """После make install трей перезапускается на новом коде (M4)."""
+    text = (INSTALL / "user-setup.sh").read_text()
+    kill = _function(text, "kill_tray")
+    assert "pkill" in kill and "sleep" in kill  # ждёт выхода, с ограничением
+    start = _function(text, "start_tray")
+    assert "kill_tray" in start
+    assert start.index("kill_tray") < start.index("setsid")
+
+
 def _kxkb():
     sys.path.insert(0, str(INSTALL))
     try:
