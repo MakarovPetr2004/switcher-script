@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from switcher.core.program_exceptions import ExcludedProgram, ProgramExceptions
-from switcher.core.rules import AppRules, Mode
+from switcher.core.rules import AppRules, BuiltinRules, Mode
 
 
 def _toml(path: Path) -> dict:
@@ -190,3 +190,13 @@ def test_list_raises_on_os_error(tmp_path: Path):
     path.mkdir()  # IsADirectoryError
     with pytest.raises(OSError):
         ProgramExceptions(path).list()
+
+
+def test_custom_builtin_rules(tmp_path: Path):
+    mine = BuiltinRules({"com.apple.terminal": Mode.TERMINAL}, {"com.jetbrains.": Mode.MANUAL})
+    exceptions = ProgramExceptions(tmp_path / "нет.toml", mine)
+    assert [p.app_class for p in exceptions.list()] == ["com.apple.terminal", "com.jetbrains.*"]
+    exceptions.remove("com.apple.terminal")
+    assert [p.app_class for p in exceptions.list()] == ["com.jetbrains.*"]
+    exceptions.add("org.kde.konsole", terminal=True)
+    assert "org.kde.konsole" in [p.app_class for p in exceptions.list()]

@@ -4,7 +4,7 @@ from collections.abc import Container, Mapping, Sequence
 from dataclasses import dataclass
 
 from switcher.core.dictionary import Dictionary
-from switcher.core.keymap import Stroke, render
+from switcher.core.keymap import PC_TABLE, KeyTable, Stroke, render
 
 MIN_LETTERS = 3
 MAX_LAYOUT_CHANGES = 2
@@ -44,13 +44,13 @@ def _letters(text: str) -> int:
     return sum(c.isalpha() for c in text)
 
 
-def _as_typed(word: Sequence[TypedKey]) -> str:
-    return "".join(render([k.stroke], k.layout) for k in word)
+def _as_typed(word: Sequence[TypedKey], table: KeyTable = PC_TABLE) -> str:
+    return "".join(render([k.stroke], k.layout, table) for k in word)
 
 
-def as_typed_core(word: Sequence[TypedKey]) -> str:
+def as_typed_core(word: Sequence[TypedKey], table: KeyTable = PC_TABLE) -> str:
     """Слово, как оно набрано, без краевой пунктуации и в нижнем регистре — ключ исключений."""
-    return _core(_as_typed(word)).lower()
+    return _core(_as_typed(word, table)).lower()
 
 
 def _skip_as_typed(text: str) -> bool:
@@ -69,6 +69,7 @@ def decide(
     word: Sequence[TypedKey],
     dicts: Mapping[str, Dictionary],
     exceptions: Container[str],
+    table: KeyTable = PC_TABLE,
 ) -> Fix | None:
     """Что исправить в слове; None — оставить как есть.
 
@@ -76,9 +77,9 @@ def decide(
     """
     if not word:
         return None
-    as_typed = _as_typed(word)
+    as_typed = _as_typed(word, table)
     # exceptions хранит слова в нижнем регистре; сопоставление без учёта регистра
-    if _skip_as_typed(as_typed) or as_typed_core(word) in exceptions:
+    if _skip_as_typed(as_typed) or as_typed_core(word, table) in exceptions:
         return None
 
     first = word[0].layout
@@ -91,7 +92,7 @@ def decide(
         # однородное слово: проверяем «как набрано» против «как было бы в другой раскладке»
         target = other(first)
         typed_core = _core(as_typed)
-        candidate = _core(render(strokes, target))
+        candidate = _core(render(strokes, target, table))
         if _letters(candidate) < MIN_LETTERS or not typed_core:
             return None
         if dicts[first].check(typed_core) or not dicts[target].check(candidate):
@@ -100,7 +101,7 @@ def decide(
 
     # смешанное слово: приводим всё к раскладке первой клавиши
     start = next(i for i, k in enumerate(word) if k.layout != first)
-    candidate = _core(render(strokes, first))
+    candidate = _core(render(strokes, first, table))
     if _letters(candidate) < MIN_LETTERS:
         return None
     if dicts[first].check(_core(as_typed)):
@@ -111,8 +112,8 @@ def decide(
     tail = word[start:]
     tail_layout = tail[0].layout
     tail_strokes = [k.stroke for k in tail]
-    tail_typed = _core(_as_typed(tail))
-    tail_fixed = _core(render(tail_strokes, first))
+    tail_typed = _core(_as_typed(tail, table))
+    tail_fixed = _core(render(tail_strokes, first, table))
     if _letters(tail_fixed) < MIN_LETTERS:
         return None  # «Привет» + «nj»: двухбуквенный хвост («то») — не повод склеивать
     if tail_typed and not dicts[tail_layout].check(tail_typed) and dicts[first].check(tail_fixed):

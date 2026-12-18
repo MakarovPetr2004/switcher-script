@@ -38,23 +38,35 @@ _RU_TO_EN_TABLE = str.maketrans(RU_TO_EN)
 _RU_ONLY_CHARS = frozenset(RU_TO_EN.keys()) - frozenset(EN_TO_RU.keys())
 
 
+def _reverse(mapping: dict[str, str]) -> dict[str, str]:
+    return {v: k for k, v in mapping.items()}
+
+
 def convert_chars(text: str, mapping: dict[str, str]) -> str:
     return ''.join(mapping.get(ch, ch) for ch in text)
 
 
-def convert_text(text: str, direction: str | None = None) -> str:
+def convert_text(text: str, direction: str | None = None,
+                 mapping: dict[str, str] = EN_TO_RU) -> str:
+    """mapping — таблица en -> ru; обратная и «только русские» символы выводятся из неё."""
+    if mapping is EN_TO_RU:
+        en_to_ru, ru_to_en, ru_only = _EN_TO_RU_TABLE, _RU_TO_EN_TABLE, _RU_ONLY_CHARS
+    else:
+        reverse = _reverse(mapping)
+        en_to_ru, ru_to_en = str.maketrans(mapping), str.maketrans(reverse)
+        ru_only = frozenset(reverse) - frozenset(mapping)
     if direction == "en2ru":
-        return text.translate(_EN_TO_RU_TABLE)
+        return text.translate(en_to_ru)
     if direction == "ru2en":
-        return text.translate(_RU_TO_EN_TABLE)
+        return text.translate(ru_to_en)
     # Автодетекция пословно
     parts = re.split(r'(\s+)', text)
     result = []
     for part in parts:
-        if any(ch in _RU_ONLY_CHARS for ch in part):
-            result.append(part.translate(_RU_TO_EN_TABLE))
+        if any(ch in ru_only for ch in part):
+            result.append(part.translate(ru_to_en))
         else:
-            result.append(part.translate(_EN_TO_RU_TABLE))
+            result.append(part.translate(en_to_ru))
     return ''.join(result)
 
 

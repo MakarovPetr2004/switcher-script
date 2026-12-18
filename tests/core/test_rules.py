@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from switcher.core.rules import DEFAULT_APPS, DEFAULT_PREFIXES, AppRules, Mode
+from switcher.core.rules import DEFAULT_APPS, DEFAULT_PREFIXES, LINUX_RULES, AppRules, BuiltinRules, Mode
 
 
 def test_defaults_without_file(tmp_path: Path):
@@ -107,3 +107,15 @@ def test_defaults_have_no_auto_entries():
     # белого списка больше нет: умолчания — только исключения
     assert Mode.AUTO not in DEFAULT_APPS.values()
     assert Mode.AUTO not in DEFAULT_PREFIXES.values()
+
+
+def test_linux_rules_are_defaults():
+    assert LINUX_RULES == BuiltinRules(DEFAULT_APPS, DEFAULT_PREFIXES)
+
+
+def test_custom_builtin_rules(tmp_path: Path):
+    mine = BuiltinRules({"com.apple.terminal": Mode.TERMINAL}, {"com.jetbrains.": Mode.MANUAL})
+    rules = AppRules.load(tmp_path / "нет.toml", mine)
+    assert rules.mode_for("com.apple.Terminal") is Mode.TERMINAL
+    assert rules.mode_for("com.jetbrains.pycharm") is Mode.MANUAL
+    assert rules.mode_for("org.kde.konsole") is Mode.AUTO

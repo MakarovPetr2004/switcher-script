@@ -2,6 +2,8 @@
 
 import sys
 import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
@@ -37,6 +39,17 @@ DEFAULT_PREFIXES: dict[str, Mode] = {"steam_app_": Mode.OFF, "pinentry": Mode.OF
 UNKNOWN_MODE = Mode.AUTO
 
 
+@dataclass(frozen=True)
+class BuiltinRules:
+    """Встроенные правила платформы: точные классы окон и префиксы (ключи в нижнем регистре)."""
+
+    apps: Mapping[str, Mode]
+    prefixes: Mapping[str, Mode]
+
+
+LINUX_RULES = BuiltinRules(DEFAULT_APPS, DEFAULT_PREFIXES)
+
+
 def _warn(message: str) -> None:
     print(f"switcher: apps.toml: {message}", file=sys.stderr)
 
@@ -59,9 +72,9 @@ class AppRules:
         self._prefixes = prefixes
 
     @classmethod
-    def load(cls, path: Path) -> "AppRules":
-        apps = dict(DEFAULT_APPS)
-        prefixes = dict(DEFAULT_PREFIXES)
+    def load(cls, path: Path, builtin: BuiltinRules = LINUX_RULES) -> "AppRules":
+        apps = dict(builtin.apps)
+        prefixes = dict(builtin.prefixes)
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:

@@ -4,7 +4,7 @@ import unittest
 from unittest import mock
 
 import convert_layout
-from convert_layout import convert_text
+from convert_layout import EN_TO_RU, convert_text
 
 
 class TestConvertLayout(unittest.TestCase):
@@ -254,3 +254,21 @@ class TestSubprocessTimeouts(unittest.TestCase):
             convert_layout.clipboard_flow()
         self.assertEqual({name for name, _ in seen}, {"wl-paste", "wl-copy", "ydotool"})
         self.assertEqual({t for _, t in seen}, {2})
+
+
+APPLE_MAPPING = {**EN_TO_RU, "\\": "ё", "|": "Ё", "`": "]", "~": "["}
+
+
+class TestConvertWithMapping(unittest.TestCase):
+
+    def test_default_mapping_unchanged(self):
+        self.assertEqual(convert_text("ghbdtn", mapping=EN_TO_RU), convert_text("ghbdtn"))
+
+    def test_custom_mapping_en2ru(self):
+        self.assertEqual(convert_text("\\krf", mapping=APPLE_MAPPING), "ёлка")
+
+    def test_custom_mapping_ru2en(self):
+        self.assertEqual(convert_text("ёлка", mapping=APPLE_MAPPING), "\\krf")
+
+    def test_custom_mapping_forced_direction(self):
+        self.assertEqual(convert_text("ёлка", "ru2en", APPLE_MAPPING), "\\krf")

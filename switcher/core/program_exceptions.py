@@ -3,10 +3,11 @@
 import os
 import tempfile
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from switcher.core.rules import DEFAULT_APPS, DEFAULT_PREFIXES, AppRules, Mode
+from switcher.core.rules import LINUX_RULES, AppRules, BuiltinRules, Mode
 from switcher.core.store import _private_dir
 
 _SECTIONS = ("apps", "prefixes")
@@ -78,7 +79,7 @@ def _write(path: Path, entries: _Entries) -> None:
         raise
 
 
-def _effective(entries: _Entries, name: str, defaults: dict[str, Mode]) -> dict[str, Mode]:
+def _effective(entries: _Entries, name: str, defaults: Mapping[str, Mode]) -> dict[str, Mode]:
     """Итог секции так, как его видит демон: неизвестный режим — остаётся умолчание."""
     result = dict(defaults)
     for key, value in entries[name].items():
@@ -89,18 +90,19 @@ def _effective(entries: _Entries, name: str, defaults: dict[str, Mode]) -> dict[
     return result
 
 
-def _rules(entries: _Entries) -> AppRules:
+def _rules(entries: _Entries, builtin: BuiltinRules) -> AppRules:
     return AppRules(
-        _effective(entries, "apps", DEFAULT_APPS),
-        _effective(entries, "prefixes", DEFAULT_PREFIXES),
+        _effective(entries, "apps", builtin.apps),
+        _effective(entries, "prefixes", builtin.prefixes),
     )
 
 
 class ProgramExceptions:
     """Список программ-исключений для окна. Ручные записи apps.toml не теряются."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, builtin: BuiltinRules = LINUX_RULES) -> None:
         self._path = path
+        self._builtin = builtin
 
     def list(self) -> list[ExcludedProgram]:
         """Итог: встроенные + пользовательские, кроме режима auto; по классу.
@@ -109,8 +111,8 @@ class ProgramExceptions:
         entries = _read(self._path)
         result = []
         for name, defaults, suffix in (
-            ("apps", DEFAULT_APPS, ""),
-            ("prefixes", DEFAULT_PREFIXES, "*"),
+            ("apps", self._builtin.apps, ""),
+            ("prefixes", self._builtin.prefixes, "*"),
         ):
             for key, mode in _effective(entries, name, defaults).items():
                 if mode is not Mode.AUTO:
@@ -127,10 +129,10 @@ class ProgramExceptions:
         apps = entries["apps"]
         if apps.get(name) == "auto":
             without = {**entries, "apps": {k: v for k, v in apps.items() if k != name}}
-            if _rules(without).mode_for(name) is not Mode.AUTO:
+            if _rules(without, self._builtin).mode_for(name) is not Mode.AUTO:
                 _write(self._path, without)
                 return
-        if _rules(entries).mode_for(name) is not Mode.AUTO:
+        if _rules(entries, self._builtin).mode_for(name) is not Mode.AUTO:
             return
         apps[name] = (Mode.TERMINAL if terminal else Mode.MANUAL).value
         _write(self._path, entries)
@@ -139,9 +141,9 @@ class ProgramExceptions:
         """Встроенное исключение перекрываем записью auto, пользовательское удаляем.
         "<префикс>*" правит секцию [prefixes]."""
         name = app_class.strip().lower()
-        section, defaults = "apps", DEFAULT_APPS
+        section, defaults = "apps", self._builtin.apps
         if name.endswith("*"):
-            name, section, defaults = name[:-1], "prefixes", DEFAULT_PREFIXES
+            name, section, defaults = name[:-1], "prefixes", self._builtin.prefixes
         entries = _read(self._path)
         target = entries[section]
         if name in defaults:

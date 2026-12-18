@@ -1,5 +1,6 @@
 from convert_layout import convert_text
-from switcher.core.keymap import PRINTABLE_CODES, Stroke, char, render
+from convert_layout import EN_TO_RU
+from switcher.core.keymap import PC_TABLE, PRINTABLE_CODES, KeyTable, Stroke, char, render
 
 
 def S(text_us):
@@ -47,3 +48,37 @@ def test_roundtrip_all_printable():
     us = render(strokes, "us")
     assert len(us) == len(strokes)
     assert render(strokes, "ru") == convert_text(us, "en2ru")
+
+
+def _apple():
+    """«Русская» Apple: отличия от ПК — Backslash ё/Ё, Backquote ]/[, Digit4 4/%, Slash / ?."""
+    ru = dict(PC_TABLE.ru)
+    ru["Backslash"] = ("ё", "Ё")
+    ru["Backquote"] = ("]", "[")
+    ru["Digit4"] = ("4", "%")
+    ru["Slash"] = ("/", "?")
+    return KeyTable(PC_TABLE.us, ru)
+
+
+APPLE = _apple()
+
+
+def test_apple_table():
+    assert char(Stroke("Backslash", False), "ru", APPLE) == "ё"
+    assert char(Stroke("Backquote", False), "ru", APPLE) == "]"
+    assert char(Stroke("Backquote", False), "ru") == "ё"  # ПК по умолчанию
+
+
+def test_pc_table_matches_converter():
+    assert PC_TABLE.en_to_ru() == EN_TO_RU
+
+
+def test_render_uses_table():
+    assert render([Stroke("Backslash", False), Stroke("KeyK", False)], "ru", APPLE) == "ёл"
+
+
+def test_apple_en_to_ru_only_differences():
+    mapping = APPLE.en_to_ru()
+    assert mapping["\\"] == "ё"
+    assert mapping["$"] == "%"
+    assert "/" not in mapping and "4" not in mapping

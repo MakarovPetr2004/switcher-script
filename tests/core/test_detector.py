@@ -2,7 +2,7 @@ import pytest
 
 from convert_layout import RU_TO_EN
 from switcher.core.detector import Fix, TypedKey, as_typed_core, decide, other
-from switcher.core.keymap import PRINTABLE_CODES, Stroke, char
+from switcher.core.keymap import PC_TABLE, PRINTABLE_CODES, KeyTable, Stroke, char
 
 
 def _us_strokes():
@@ -191,3 +191,19 @@ def test_mixed_tail_shorter_than_three_letters():
 def test_real_dictionaries_mixed_negative():
     real = real_dictionaries()
     assert decide(W("Авто", "ru") + W("bus", "us"), real, set()) is None
+
+
+APPLE = KeyTable(PC_TABLE.us, {**PC_TABLE.ru, "Backslash": ("ё", "Ё")})
+
+
+def W_codes(codes, layout):
+    return [TypedKey(Stroke(code, False), layout) for code in codes]
+
+
+def test_decide_uses_table():  # «ёлка» на Apple: \krf
+    words = W_codes(["Backslash", "KeyK", "KeyR", "KeyF"], "us")
+    assert decide(words, {"us": D["us"], "ru": FakeDict("ёлка")}, set(), APPLE) == Fix(0, "ru")
+
+
+def test_as_typed_core_uses_table():
+    assert as_typed_core(W_codes(["Backslash", "KeyK", "KeyR", "KeyF"], "ru"), APPLE) == "ёлка"
