@@ -1,4 +1,8 @@
+import subprocess
 import unittest
+from unittest import mock
+
+import convert_layout
 from convert_layout import convert_text
 
 
@@ -145,3 +149,41 @@ class TestDependencies(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestBinaryClipboard(unittest.TestCase):
+    """Буфер обмена может содержать не текст — например PNG после скриншота.
+
+    Раньше wl-paste читался с text=True, и Python падал UnicodeDecodeError
+    на первом же байте PNG (0x89). Причём падал ДО любого полезного действия:
+    старый буфер читается первой строкой clipboard_flow.
+    """
+
+    PNG_HEAD = b"\x89PNG\r\n\x1a\n"
+
+    def _flow_with_clipboard(self, raw: bytes) -> int:
+        """Гоняет clipboard_flow, подменив вывод wl-paste на заданные байты."""
+        calls = []
+
+        def fake_run(cmd, *args, **kwargs):
+            calls.append(cmd[0])
+            stdout = raw if cmd[0] == "wl-paste" else b""
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout)
+
+        with mock.patch("subprocess.run", side_effect=fake_run), \
+             mock.patch("time.sleep"):
+            with self.assertRaises(SystemExit) as ctx:
+                convert_layout.clipboard_flow()
+        self.calls = calls
+        return ctx.exception.code
+
+    def test_png_in_clipboard_does_not_crash(self):
+        self.assertEqual(self._flow_with_clipboard(self.PNG_HEAD), 0)
+
+    def test_png_clipboard_is_not_overwritten(self):
+        """Картинку вернуть в буфер нечем — и затирать её пустой строкой нельзя."""
+        self._flow_with_clipboard(self.PNG_HEAD)
+        self.assertNotIn("wl-copy", self.calls)
+
+    def test_empty_clipboard_exits_quietly(self):
+        self.assertEqual(self._flow_with_clipboard(b""), 0)

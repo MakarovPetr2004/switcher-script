@@ -76,18 +76,30 @@ def clipboard_flow(direction: str | None = None, dry_run: bool = False,
     copy_delay = float(os.environ.get("CONVERT_LAYOUT_COPY_DELAY", "0.15"))
     paste_delay = float(os.environ.get("CONVERT_LAYOUT_PASTE_DELAY", "0.05"))
 
-    old_clipboard = subprocess.run(
-        ["wl-paste", "--no-newline"], capture_output=True, text=True,
-    ).stdout
+    def paste_text() -> str | None:
+        """Текст из буфера; None, если там не текст (картинка, файл и т.п.).
+
+        Читаем байтами: с text=True Python декодирует вывод как UTF-8 и
+        падает UnicodeDecodeError на любом двоичном буфере — например,
+        сразу после скриншота (PNG начинается с байта 0x89).
+        """
+        raw = subprocess.run(
+            ["wl-paste", "--no-newline"], capture_output=True,
+        ).stdout
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+
+    old_clipboard = paste_text()
 
     # Ctrl+C через ydotool: 29=ctrl, 46=c
     subprocess.run(["ydotool", "key", "29:1", "46:1", "46:0", "29:0"])
     time.sleep(copy_delay)
 
-    new_clipboard = subprocess.run(
-        ["wl-paste", "--no-newline"], capture_output=True, text=True,
-    ).stdout
+    new_clipboard = paste_text()
 
+    # Нечего конвертировать: выделен не текст либо выделения нет вовсе.
     if not new_clipboard:
         sys.exit(0)
 
@@ -95,7 +107,8 @@ def clipboard_flow(direction: str | None = None, dry_run: bool = False,
 
     if dry_run:
         sys.stdout.write(result)
-        subprocess.run(["wl-copy"], input=old_clipboard, text=True)
+        if old_clipboard is not None:
+            subprocess.run(["wl-copy"], input=old_clipboard, text=True)
         return
 
     subprocess.run(["wl-copy"], input=result, text=True)
@@ -105,7 +118,9 @@ def clipboard_flow(direction: str | None = None, dry_run: bool = False,
     subprocess.run(["ydotool", "key", "29:1", "47:1", "47:0", "29:0"])
     time.sleep(0.1)
 
-    subprocess.run(["wl-copy"], input=old_clipboard, text=True)
+    # Картинку в буфер вернуть нечем — восстанавливаем только текст.
+    if old_clipboard is not None:
+        subprocess.run(["wl-copy"], input=old_clipboard, text=True)
 
     if fix_layout:
         # Caps_Lock через ydotool: 58=capslock
