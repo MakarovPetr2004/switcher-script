@@ -98,6 +98,16 @@ def decide(
     candidate = _core(render(strokes, first))
     if _letters(candidate) < MIN_LETTERS:
         return None
-    if dicts[first].check(_core(as_typed)) or not dicts[first].check(candidate):
+    if dicts[first].check(_core(as_typed)):
         return None
-    return Fix(start, first)
+    if dicts[first].check(candidate):
+        return Fix(start, first)
+    # словарь не знает составных слов (авто-, микро-, кибер-): годится и само слово-хвост
+    tail = word[start:]
+    tail_layout = tail[0].layout
+    tail_strokes = [k.stroke for k in tail]
+    tail_typed = _core(_as_typed(tail))
+    tail_fixed = _core(render(tail_strokes, first))
+    if tail_typed and not dicts[tail_layout].check(tail_typed) and dicts[first].check(tail_fixed):
+        return Fix(start, first)
+    return None

@@ -67,6 +67,19 @@ def test_mixed_word():
     assert decide(word, D, set()) == Fix(4, "ru")
 
 
+def test_mixed_compound_only_tail_in_dict():
+    # «автоисправление» нет в словаре, но «исправление» есть
+    d = {"us": FakeDict(), "ru": FakeDict("исправление")}
+    word = W("Авто", "ru") + W("bcghfdktybt", "us")
+    assert decide(word, d, set()) == Fix(4, "ru")
+
+
+def test_mixed_tail_valid_in_its_layout():
+    d = {"us": FakeDict("bus"), "ru": FakeDict("иус")}
+    word = W("Авто", "ru") + W("bus", "us")
+    assert decide(word, d, set()) is None
+
+
 def test_mixed_word_unknown_candidate():
     word = W("Авто", "ru") + W("qqqqqq", "us")
     assert decide(word, D, set()) is None
@@ -150,5 +163,6 @@ def test_real_dictionaries():
     except (FileNotFoundError, OSError, RuntimeError):
         pytest.skip("словари hunspell не установлены")
     assert decide(W("ghbdtn", "us"), real, set()) == Fix(0, "ru")
+    assert decide(W("Авто", "ru") + W("bcghfdktybt", "us"), real, set()) == Fix(4, "ru")
     assert decide(W("Авто", "ru") + W("vfnbpfwbz", "us"), real, set()) == Fix(4, "ru")
     assert decide(W("hello", "us"), real, set()) is None
