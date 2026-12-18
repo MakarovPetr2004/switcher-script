@@ -3,7 +3,7 @@ import pytest
 from switcher.core.engine import Engine
 from switcher.core.events import Act, Click, FocusChanged, Key, LayoutChanged
 from switcher.core.keymap import Stroke
-from switcher.core.rules import DEFAULT_APPS, DEFAULT_PREFIXES, AppRules
+from switcher.core.rules import DEFAULT_APPS, DEFAULT_PREFIXES, AppRules, Mode
 from switcher.core.store import ExceptionStore, StateStore
 
 GHBDTN = ["KeyG", "KeyH", "KeyB", "KeyD", "KeyT", "KeyN"]
@@ -67,7 +67,8 @@ class Recorder:
 
 
 class Harness:
-    def __init__(self, tmp_path, app="org.telegram.desktop", layout="us", selection=None):
+    def __init__(self, tmp_path, app="org.telegram.desktop", layout="us", selection=None,
+                 apps=None):
         self.port = Recorder(layout, selection)
         self.exceptions = ExceptionStore(tmp_path / "exceptions.txt")
         self.state = StateStore(tmp_path / "state.json")
@@ -76,7 +77,7 @@ class Harness:
             layouts=self.port,
             selection=self.port,
             dicts=DICTS,
-            rules=AppRules(dict(DEFAULT_APPS), dict(DEFAULT_PREFIXES)),
+            rules=AppRules({**DEFAULT_APPS, **(apps or {})}, dict(DEFAULT_PREFIXES)),
             exceptions=self.exceptions,
             state=self.state,
         )
@@ -499,23 +500,23 @@ def test_leaving_fullscreen_restores_mode(tmp_path):
     h.engine.handle(FocusChanged("some.game", fullscreen=True))
     h.engine.handle(FocusChanged("some.game", fullscreen=False))
     h.single_tap()
-    assert h.port.calls == [("set", "ru")]  # manual: тап снова работает
+    assert h.port.calls == [("set", "ru")]  # auto: тап снова работает
 
 
 def test_explicit_auto_app_fullscreen_still_auto(tmp_path):
-    h = Harness(tmp_path)
+    h = Harness(tmp_path, apps={"google-chrome": Mode.AUTO})  # запись "auto" из apps.toml
     h.engine.handle(FocusChanged("google-chrome", fullscreen=True))
     h.type(GHBDTN + ["Space"])
     assert h.port.calls == AUTOFIX
 
 
 def test_no_window_resets_word_and_mode(tmp_path):
-    h = Harness(tmp_path)  # telegram: auto
+    h = Harness(tmp_path)  # telegram: неизвестная программа — auto
     h.type(GHBDTN)
     h.engine.handle(FocusChanged(""))  # экран блокировки
     h.type(["Space"])
     h.type(GHBDTN + ["Space"])
-    assert h.port.calls == []  # слово сброшено, режим manual — без автоисправления
+    assert h.port.calls == []  # слово сброшено, пустой класс — off
 
 
 # --- залипшие модификаторы ---

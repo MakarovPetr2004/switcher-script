@@ -13,31 +13,28 @@ class Mode(Enum):
     OFF = "off"
 
 
-# Умолчания: классы окон provisional, уточняются по реальным resourceClass KWin.
+# Встроенные исключения (чёрный список): всё, чего здесь нет, работает в режиме auto.
 # Ключи в нижнем регистре: сравнение идёт без учёта регистра.
 DEFAULT_APPS: dict[str, Mode] = {
-    "org.telegram.desktop": Mode.AUTO,
-    "telegramdesktop": Mode.AUTO,
-    "google-chrome": Mode.AUTO,
-    "zen": Mode.AUTO,
-    "obsidian": Mode.AUTO,
-    "claude": Mode.AUTO,
-    "com.anthropic.claude": Mode.AUTO,
-    "onlyoffice desktop editors": Mode.AUTO,
-    "org.kde.kate": Mode.AUTO,
-    "jetbrains-pycharm": Mode.MANUAL,
-    "jetbrains-datagrip": Mode.MANUAL,
-    "code": Mode.MANUAL,
     "org.kde.konsole": Mode.TERMINAL,
     "alacritty": Mode.TERMINAL,
     "kitty": Mode.TERMINAL,
     "org.wezfurlong.wezterm": Mode.TERMINAL,
     "com.mitchellh.ghostty": Mode.TERMINAL,
     "org.kde.yakuake": Mode.TERMINAL,
+    "jetbrains-pycharm": Mode.MANUAL,
+    "jetbrains-datagrip": Mode.MANUAL,
+    "code": Mode.MANUAL,
     "steam": Mode.OFF,
+    # окна ввода паролей
+    "org.kde.polkit-kde-authentication-agent-1": Mode.OFF,
+    "org.kde.kwalletd6": Mode.OFF,
+    "kwalletmanager5": Mode.OFF,
+    "kwalletmanager6": Mode.OFF,
+    "org.keepassxc.keepassxc": Mode.OFF,
 }
-DEFAULT_PREFIXES: dict[str, Mode] = {"steam_app_": Mode.OFF}
-UNKNOWN_MODE = Mode.MANUAL
+DEFAULT_PREFIXES: dict[str, Mode] = {"steam_app_": Mode.OFF, "pinentry": Mode.OFF}
+UNKNOWN_MODE = Mode.AUTO
 
 
 def _warn(message: str) -> None:
@@ -77,8 +74,11 @@ class AppRules:
         return cls(apps, prefixes)
 
     def mode_for(self, app_class: str, fullscreen: bool = False) -> Mode:
-        """Явные правила важнее всего; неизвестная программа на весь экран — игра: OFF."""
+        """Пустой класс (экран блокировки, нет окна) — OFF. Явные правила важнее всего;
+        неизвестная программа на весь экран — игра: OFF."""
         name = app_class.lower()
+        if not name:
+            return Mode.OFF
         if name in self._apps:
             return self._apps[name]
         for prefix, mode in self._prefixes.items():
