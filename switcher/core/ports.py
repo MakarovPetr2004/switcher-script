@@ -9,8 +9,13 @@ from switcher.core.keymap import Stroke
 class Emitter(Protocol):
     """Виртуальная клавиатура. Её нажатия движок обратно не получает."""
 
-    def replace(self, n_backspace: int, strokes: Sequence[Stroke]) -> None:
-        """Стереть n символов и напечатать клавиши — одной пачкой, без зазора между ними."""
+    def replace(self, n_backspace: int, strokes: Sequence[Stroke], *,
+                before: Sequence[Stroke] = ()) -> None:
+        """Нажать before, стереть n символов и напечатать клавиши — одной пачкой, без зазора.
+
+        before нужен, чтобы шагнуть за пробел (ArrowLeft): зажатый физический пробел
+        виртуальной клавиатурой не перепечатать — композитор такое нажатие игнорирует.
+        """
         ...
 
 

@@ -43,6 +43,14 @@ def _tap(code: int) -> list[tuple[int, int]]:
     return [(code, 1), (code, 0)]
 
 
+def _taps(strokes: Sequence[Stroke]) -> list[tuple[int, int]]:
+    events: list[tuple[int, int]] = []
+    for stroke in strokes:
+        tap = _tap(CODE_TO_EVDEV[stroke.code])
+        events += [(_SHIFT, 1), *tap, (_SHIFT, 0)] if stroke.shift else tap
+    return events
+
+
 class YdotooldEmitter:
     def __init__(self, path: str | None = None, key_delay: float = KEY_DELAY,
                  timeout: float = TIMEOUT, sleep: Callable[[float], None] = time.sleep) -> None:
@@ -51,12 +59,10 @@ class YdotooldEmitter:
         self._timeout = timeout
         self._sleep = sleep
 
-    def replace(self, n_backspace: int, strokes: Sequence[Stroke]) -> None:
-        """Backspace×n и затем клавиши — одной пачкой, без процессов между ними."""
-        events = _tap(_BACKSPACE) * max(n_backspace, 0)
-        for stroke in strokes:
-            tap = _tap(CODE_TO_EVDEV[stroke.code])
-            events += [(_SHIFT, 1), *tap, (_SHIFT, 0)] if stroke.shift else tap
+    def replace(self, n_backspace: int, strokes: Sequence[Stroke], *,
+                before: Sequence[Stroke] = ()) -> None:
+        """before, Backspace×n и затем клавиши — одной пачкой, без процессов между ними."""
+        events = _taps(before) + _tap(_BACKSPACE) * max(n_backspace, 0) + _taps(strokes)
         self._send(events)
 
     def combo(self, *codes: str) -> None:

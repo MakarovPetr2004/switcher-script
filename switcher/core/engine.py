@@ -18,7 +18,12 @@ _SHIFTS = frozenset({"ShiftLeft", "ShiftRight"})
 _COMBO_MODIFIERS = frozenset({
     "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight",
 })
-_SPACE = Stroke("Space", False)
+# Слово, завершённое пробелом, переписываем, не трогая пробел: исправление идёт на нажатии
+# пробела, физическая клавиша ещё зажата, и тот же KEY_SPACE от виртуальной клавиатуры
+# композитор игнорирует (состояние клавиш на seat общее) — пробел бы пропал.
+# Поэтому курсор шагает влево за пробел до стирания и вправо — после печати.
+_LEFT = (Stroke("ArrowLeft", False),)
+_RIGHT = [Stroke("ArrowRight", False)]
 
 
 @dataclass(frozen=True)
@@ -141,8 +146,8 @@ class Engine:
             return
         # сначала раскладка: если переключить не удалось, слово на экране не тронуто
         self._set_layout(fix.target_layout)
-        self._emitter.replace(len(word) - fix.start + 1,
-                              [k.stroke for k in word[fix.start:]] + [_SPACE])
+        self._emitter.replace(len(word) - fix.start,
+                              [k.stroke for k in word[fix.start:]] + _RIGHT, before=_LEFT)
         self._tracker.relayout(
             [k.layout for k in word[: fix.start]] + [fix.target_layout] * (len(word) - fix.start)
         )
@@ -182,18 +187,19 @@ class Engine:
     def _undo_auto(self, fix: _AutoFix) -> None:
         """Вернуть слово как было набрано и запомнить его в исключениях."""
         # переписанная часть — до двух смен раскладки: печатаем отрезками, каждый в своей;
-        # стирание идёт в одной пачке с первым отрезком, уже после его раскладки
+        # стирание и шаг влево за пробел идут в одной пачке с первым отрезком, уже после его
+        # раскладки; шаг вправо — в последней пачке
         segments: list[tuple[str, list[Stroke]]] = []
         for key in fix.word[fix.start:]:
             if not segments or segments[-1][0] != key.layout:
                 segments.append((key.layout, []))
             segments[-1][1].append(key.stroke)
-        segments[-1][1].append(_SPACE)
-        erase = fix.rewritten + 1
+        segments[-1][1].extend(_RIGHT)
+        erase, before = fix.rewritten, _LEFT
         for layout, strokes in segments:
             self._set_layout(layout)
-            self._emitter.replace(erase, strokes)
-            erase = 0
+            self._emitter.replace(erase, strokes, before=before)
+            erase, before = 0, ()
         self._tracker.relayout([k.layout for k in fix.word])
         self._exceptions.add(as_typed_core(fix.word))
         self._last_auto = None
@@ -212,7 +218,9 @@ class Engine:
             target = first
         strokes = [k.stroke for k in word[start:]]
         self._set_layout(target)
-        self._emitter.replace(len(word) - start + completed,
-                              strokes + [_SPACE] if completed else strokes)
+        if completed:  # слово уже завершено пробелом: шагаем за него, сам пробел не трогаем
+            self._emitter.replace(len(word) - start, strokes + _RIGHT, before=_LEFT)
+        else:
+            self._emitter.replace(len(word) - start, strokes)
         self._tracker.relayout([k.layout for k in word[:start]] + [target] * (len(word) - start))
         self._tracker.mark_manual()

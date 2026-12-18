@@ -68,6 +68,13 @@ def test_replace_backspaces_then_strokes_in_one_batch(fake):
     )
 
 
+def test_replace_before_goes_ahead_of_backspaces(fake):
+    """Слово после пробела: стрелка влево до стирания, вправо — в конце, той же пачкой."""
+    fake.emitter().replace(1, [Stroke("KeyG", False), Stroke("ArrowRight", False)],
+                           before=[Stroke("ArrowLeft", False)])
+    assert fake.received() == tap(105) + tap(14) + tap(34) + tap(106)
+
+
 def test_delay_after_every_key_event(fake):
     fake.emitter(key_delay=0.001).replace(1, [Stroke("KeyG", False)])
     assert fake.sleeps == [0.001] * 4

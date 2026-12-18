@@ -127,8 +127,8 @@ def test_serve_end_to_end_on_private_bus(bus_address, monkeypatch, tmp_path):
     typed = []
 
     class FakeEmitter:
-        def replace(self, n, strokes):
-            typed.append((n, len(strokes)))
+        def replace(self, n, strokes, *, before=()):
+            typed.append(([s.code for s in before], n, [s.code for s in strokes][-1]))
 
     class Dict:
         def __init__(self, words):
@@ -174,7 +174,7 @@ def test_serve_end_to_end_on_private_bus(bus_address, monkeypatch, tmp_path):
 
     toggled = asyncio.run(scenario())
     os.close(r)
-    assert typed == [(7, 7)]
+    assert typed == [(["ArrowLeft"], 6, "ArrowRight")]  # пробел не стирается
     assert toggled is False
     assert (tmp_path / ".local/share/switcher/state.json").exists()
 

@@ -11,7 +11,8 @@ GHBDTN = ["KeyG", "KeyH", "KeyB", "KeyD", "KeyT", "KeyN"]
 AVTO = [("KeyF", True), ("KeyD", False), ("KeyN", False), ("KeyJ", False)]
 # «исправление» набрано в us
 BCGHFDKTYBT = [f"Key{c.upper()}" for c in "bcghfdktybt"]
-SPACE = Stroke("Space", False)
+LEFT = (Stroke("ArrowLeft", False),)
+RIGHT = (Stroke("ArrowRight", False),)
 
 
 def strokes(codes, shift=False):
@@ -45,8 +46,8 @@ class Recorder:
 
 
     # Emitter
-    def replace(self, n, strokes):
-        self.calls.append(("replace", n, tuple(strokes)))
+    def replace(self, n, strokes, *, before=()):
+        self.calls.append(("replace", tuple(before), n, tuple(strokes)))
 
     # Layouts
     def current(self):
@@ -119,7 +120,7 @@ class Harness:
         self.engine.handle(LayoutChanged(layout))
 
 
-AUTOFIX = [("set", "ru"), ("replace", 7, strokes(GHBDTN) + (SPACE,))]
+AUTOFIX = [("set", "ru"), ("replace", LEFT, 6, strokes(GHBDTN) + RIGHT)]
 
 
 def test_autocorrect_on_space(tmp_path):
@@ -132,8 +133,8 @@ def test_autocorrect_keeps_shift(tmp_path):
     h = Harness(tmp_path)
     h.type(["KeyG"], shift=True)
     h.type(GHBDTN[1:] + ["Space"])
-    expected = (Stroke("KeyG", True),) + strokes(GHBDTN[1:]) + (SPACE,)
-    assert h.port.calls == [("set", "ru"), ("replace", 7, expected)]
+    expected = (Stroke("KeyG", True),) + strokes(GHBDTN[1:]) + RIGHT
+    assert h.port.calls == [("set", "ru"), ("replace", LEFT, 6, expected)]
 
 
 def test_no_autocorrect_in_manual_app(tmp_path):
@@ -178,7 +179,7 @@ def test_mixed_word_tail(tmp_path):
     h.type(BCGHFDKTYBT + ["Space"])
     assert h.port.calls == [
         ("set", "ru"),
-        ("replace", 12, strokes(BCGHFDKTYBT) + (SPACE,)),
+        ("replace", LEFT, 11, strokes(BCGHFDKTYBT) + RIGHT),
     ]
 
 
@@ -198,7 +199,7 @@ def test_double_tap_undoes_autocorrect_and_learns(tmp_path):
         ("set", "us"),  # первый тап
         ("set", "ru"),  # двойной вернул раскладку до первого тапа
         ("set", "us"),
-        ("replace", 7, strokes(GHBDTN) + (SPACE,)),
+        ("replace", LEFT, 6, strokes(GHBDTN) + RIGHT),
     ]
     assert "ghbdtn" in h.exceptions
     # повторный набор больше не исправляется
@@ -217,9 +218,30 @@ def test_double_tap_undo_mixed_word(tmp_path):
         ("set", "us"),
         ("set", "ru"),
         ("set", "us"),
-        ("replace", 12, strokes(BCGHFDKTYBT) + (SPACE,)),
+        ("replace", LEFT, 11, strokes(BCGHFDKTYBT) + RIGHT),
     ]
     assert "автоbcghfdktybt" in h.exceptions
+
+
+def test_double_tap_undo_tail_in_two_layouts(tmp_path):
+    """Хвост набран в двух раскладках: стрелка влево — в первой пачке, вправо — в последней."""
+    h = Harness(tmp_path, layout="ru")
+    h.type(["KeyB"])  # «и» в ru
+    h.layout_changed("us")
+    h.type(["KeyC", "KeyG", "KeyH", "KeyF", "KeyD"])
+    h.layout_changed("ru")
+    h.type(["KeyK", "KeyT", "KeyY", "KeyB", "KeyT", "Space"])
+    assert h.port.calls == [
+        ("set", "ru"),
+        ("replace", LEFT, 10, strokes(BCGHFDKTYBT[1:]) + RIGHT),
+    ]
+    h.double_tap()
+    assert h.port.calls[4:] == [
+        ("set", "us"),
+        ("replace", LEFT, 10, strokes(["KeyC", "KeyG", "KeyH", "KeyF", "KeyD"])),
+        ("set", "ru"),
+        ("replace", (), 0, strokes(["KeyK", "KeyT", "KeyY", "KeyB", "KeyT"]) + RIGHT),
+    ]
 
 
 def test_key_after_autocorrect_blocks_undo(tmp_path):
@@ -227,7 +249,7 @@ def test_key_after_autocorrect_blocks_undo(tmp_path):
     h.type(GHBDTN + ["Space"])
     h.type(["KeyA"])
     h.double_tap()
-    assert not any(c[:2] == ("replace", 7) for c in h.port.calls[2:])
+    assert not any(c[0] == "replace" and c[2] == 6 for c in h.port.calls[2:])
     assert "ghbdtn" not in h.exceptions
 
 
@@ -245,7 +267,7 @@ def test_double_tap_tracker_word_before_selection(tmp_path):
     h.type(GHBDTN)
     h.double_tap()
     assert h.port.selection_calls == 0  # буфер обмена и Ctrl+C не трогаем
-    assert h.port.calls[2:] == [("set", "ru"), ("replace", 6, strokes(GHBDTN))]
+    assert h.port.calls[2:] == [("set", "ru"), ("replace", (), 6, strokes(GHBDTN))]
 
 
 def test_double_tap_converts_tracker_word(tmp_path):
@@ -254,14 +276,14 @@ def test_double_tap_converts_tracker_word(tmp_path):
     h.double_tap()
     assert h.port.calls[2:] == [
         ("set", "ru"),
-        ("replace", 6, strokes(GHBDTN)),
+        ("replace", (), 6, strokes(GHBDTN)),
     ]
     assert h.port.selection_calls == 0
     # слово в трекере теперь в ru: повторный двойной тап возвращает его в us
     h.double_tap()
     assert h.port.calls[-2:] == [
         ("set", "us"),
-        ("replace", 6, strokes(GHBDTN)),
+        ("replace", (), 6, strokes(GHBDTN)),
     ]
 
 
@@ -271,7 +293,7 @@ def test_double_tap_completed_last_word(tmp_path):
     h.double_tap()
     assert h.port.calls[2:] == [
         ("set", "ru"),
-        ("replace", 7, strokes(GHBDTN) + (SPACE,)),
+        ("replace", LEFT, 6, strokes(GHBDTN) + RIGHT),
     ]
 
 
@@ -282,7 +304,7 @@ def test_terminal_double_tap_skips_selection(tmp_path):
     assert h.port.selection_calls == 0
     assert h.port.calls[2:] == [
         ("set", "ru"),
-        ("replace", 6, strokes(GHBDTN)),
+        ("replace", (), 6, strokes(GHBDTN)),
     ]
 
 
@@ -421,11 +443,11 @@ def test_double_tap_mixed_word_rewrites_tail_into_first_layout(tmp_path):
     h.layout_changed("us")
     h.type(BCGHFDKTYBT)
     h.double_tap()
-    assert h.port.calls[-2:] == [("set", "ru"), ("replace", 11, strokes(BCGHFDKTYBT))]
+    assert h.port.calls[-2:] == [("set", "ru"), ("replace", (), 11, strokes(BCGHFDKTYBT))]
     # слово теперь однородное (ru): следующий двойной тап переводит его целиком в us
     h.double_tap()
     whole = tuple(Stroke(c, s) for c, s in AVTO) + strokes(BCGHFDKTYBT)
-    assert h.port.calls[-2:] == [("set", "us"), ("replace", 15, whole)]
+    assert h.port.calls[-2:] == [("set", "us"), ("replace", (), 15, whole)]
 
 
 # --- слово, сконвертированное вручную, и неизвестный префикс ---
@@ -435,7 +457,7 @@ def test_manually_converted_word_not_autocorrected_back(tmp_path):
     h = Harness(tmp_path, layout="ru")
     h.type(GHBDTN)  # «привет» в ru
     h.double_tap()  # человек сам перевёл его в us: ghbdtn
-    assert h.port.calls[-2:] == [("set", "us"), ("replace", 6, strokes(GHBDTN))]
+    assert h.port.calls[-2:] == [("set", "us"), ("replace", (), 6, strokes(GHBDTN))]
     count = len(h.port.calls)
     h.type(["Space"])
     assert len(h.port.calls) == count
