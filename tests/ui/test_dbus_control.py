@@ -101,3 +101,12 @@ def test_daemon_stop_and_restart_switch_availability(fake_switcher, fake_keyboar
 
 def test_keyboard_absent_gives_empty_layout(fake_switcher, control):
     assert control.state() == State(available=True, auto=True, single_shift=False, layout="")
+
+
+def test_control_created_before_daemon_sees_it_start(late_switcher, fake_keyboard, control):
+    seen = []
+    control.subscribe(seen.append)
+    assert not control.state().available
+    late_switcher.start()
+    assert wait_until(lambda: seen and seen[-1].available)
+    assert seen[-1] == State(available=True, auto=True, single_shift=False, layout="us")

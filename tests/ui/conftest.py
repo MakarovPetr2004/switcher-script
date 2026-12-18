@@ -1,28 +1,60 @@
-"""Изоляция тестов трея от живой сессии (решение R5).
+"""Изоляция тестов трея от живой сессии (решения R5, R12).
 
 При импорте, до любого импорта Qt, поднимается приватная dbus-daemon на всю сессию pytest,
 и DBUS_SESSION_BUS_ADDRESS указывает на неё: ни QSystemTrayIcon, ни DbusControl не дойдут
-до живой Plasma. Нет dbus-daemon — адрес указывает в никуда, тесты шины пропускаются.
+до живой Plasma. Конфиг шины минимальный, без каталогов сервисов: никакой D-Bus-активации
+настоящих сервисов KDE. Нет dbus-daemon — адрес указывает в никуда, тесты шины пропускаются.
 """
 
 import atexit
 import os
+import select
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
+READ_TIMEOUT = 5.0
+
+_BUS_CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:dir={dir}</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"""
+
+
+def readline(stream, timeout: float = READ_TIMEOUT) -> str:
+    """Строка из pipe процесса; не пришла за timeout — ошибка, а не зависший pytest.
+    Протокол построчный «запрос — ответ», поэтому в буфере потока лишних строк не бывает."""
+    ready, _, _ = select.select([stream], [], [], timeout)
+    if not ready:
+        raise TimeoutError(f"нет ответа за {timeout} с")
+    return stream.readline()
+
+
 _daemon: subprocess.Popen | None = None
+_bus_dir = tempfile.mkdtemp(prefix="switcher-test-bus-")
 if shutil.which("dbus-daemon") is not None:
+    _config = Path(_bus_dir) / "bus.conf"
+    _config.write_text(_BUS_CONFIG.format(dir=_bus_dir), encoding="utf-8")
     _daemon = subprocess.Popen(
-        ["dbus-daemon", "--session", "--nofork", "--print-address=1"],
+        ["dbus-daemon", f"--config-file={_config}", "--nofork", "--print-address=1"],
         stdout=subprocess.PIPE, text=True,
     )
-    BUS_ADDRESS = _daemon.stdout.readline().strip()
+    BUS_ADDRESS = readline(_daemon.stdout).strip()
 else:
     BUS_ADDRESS = ""
 os.environ["DBUS_SESSION_BUS_ADDRESS"] = BUS_ADDRESS or "unix:path=/nonexistent/switcher-tests"
@@ -33,6 +65,7 @@ def _stop_daemon() -> None:
         _daemon.terminate()
         _daemon.wait()
         _daemon.stdout.close()
+    shutil.rmtree(_bus_dir, ignore_errors=True)
 
 
 atexit.register(_stop_daemon)
@@ -57,12 +90,12 @@ class FakeService:
             [sys.executable, str(FAKES), self.kind, BUS_ADDRESS],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
-        assert self.proc.stdout.readline().strip() == "ready"
+        assert readline(self.proc.stdout).strip() == "ready"
 
     def send(self, command: str) -> None:
         self.proc.stdin.write(command + "\n")
         self.proc.stdin.flush()
-        assert self.proc.stdout.readline().strip() == "ok"
+        assert readline(self.proc.stdout).strip() == "ok"
 
     def stop(self) -> None:
         if self.proc is None:
@@ -82,9 +115,8 @@ def bus_address():
 
 @pytest.fixture(scope="session")
 def qapp():
-    QtCore = pytest.importorskip("PyQt6.QtCore")
-    app = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
-    return app
+    QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 
 def _fake(kind, bus_address):
@@ -104,3 +136,13 @@ def fake_switcher(bus_address):
 @pytest.fixture
 def fake_keyboard(bus_address):
     yield from _fake("keyboard", bus_address)
+
+
+@pytest.fixture
+def late_switcher(bus_address):
+    """Фейковый демон, который тест запускает сам — когда нужно."""
+    service = FakeService("switcher")
+    try:
+        yield service
+    finally:
+        service.stop()

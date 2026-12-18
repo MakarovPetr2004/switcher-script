@@ -1,0 +1,369 @@
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("PyQt6")
+
+from PyQt6.QtCore import QLockFile, Qt  # noqa: E402
+from PyQt6.QtWidgets import QInputDialog, QMessageBox  # noqa: E402
+
+import switcher  # noqa: E402
+from switcher.core.program_exceptions import ProgramExceptions  # noqa: E402
+from switcher.core.store import ExceptionStore  # noqa: E402
+from switcher.ui import app as tray_app  # noqa: E402
+from switcher.ui.app_picker import AppPicker  # noqa: E402
+from switcher.ui.autostart import is_enabled  # noqa: E402
+from switcher.ui.control import State  # noqa: E402
+from switcher.ui.exceptions_window import ExceptionsWindow  # noqa: E402
+from switcher.ui.icon import render_icon  # noqa: E402
+from switcher.ui.linux.catalog import AppEntry, installed_apps  # noqa: E402
+from switcher.ui.settings_window import SettingsWindow  # noqa: E402
+from switcher.ui.tray import Tray  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+EXEC = "/usr/bin/python3 -I /usr/local/lib/switcher/switcher_tray.py"
+
+
+class FakeControl:
+    """Control в памяти: без шины."""
+
+    def __init__(self, state=State(available=True, auto=True, single_shift=False, layout="us")):
+        self.current = state
+        self.calls = []
+        self.callbacks = []
+        self.windows = []
+        self.state_calls = 0
+
+    def state(self):
+        self.state_calls += 1
+        return self.current
+
+    def set_auto(self, enabled):
+        self.calls.append(("set_auto", enabled))
+
+    def set_single_shift(self, enabled):
+        self.calls.append(("set_single_shift", enabled))
+
+    def reload_rules(self):
+        self.calls.append(("reload_rules",))
+
+    def recent_windows(self):
+        return list(self.windows)
+
+    def subscribe(self, callback):
+        self.callbacks.append(callback)
+
+    def push(self, state):
+        self.current = state
+        for callback in self.callbacks:
+            callback(state)
+
+
+def _texts(widget):
+    return [widget.item(i).text() for i in range(widget.count())]
+
+
+def _image(icon):
+    return icon.pixmap(22, 22).toImage()
+
+
+@pytest.fixture
+def errors(monkeypatch):
+    """Сообщения об ошибках вместо модального QMessageBox."""
+    seen = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args, **kw: seen.append(args[2]))
+    return seen
+
+
+# --- версия ---
+
+def test_version_matches_pyproject():
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert switcher.__version__ == data["project"]["version"]
+
+
+# --- настройки ---
+
+def test_settings_auto_toggle_calls_set_auto(qapp, tmp_path):
+    control = FakeControl()
+    window = SettingsWindow(control, tmp_path, EXEC, open_exceptions=lambda: None)
+    window.refresh()
+    assert window.auto_box.isChecked()
+    window.auto_box.click()
+    assert control.calls == [("set_auto", False)]
+    window.single_shift_box.click()
+    assert control.calls[-1] == ("set_single_shift", True)
+
+
+def test_settings_follows_subscribe_without_calling_back(qapp, tmp_path):
+    control = FakeControl()
+    window = SettingsWindow(control, tmp_path, EXEC, open_exceptions=lambda: None)
+    control.push(State(available=True, auto=False, single_shift=True, layout="ru"))
+    assert not window.auto_box.isChecked()
+    assert window.single_shift_box.isChecked()
+    assert control.calls == []
+
+
+def test_settings_unavailable_disables_toggles(qapp, tmp_path):
+    control = FakeControl(State(available=False, auto=False, single_shift=False, layout=""))
+    window = SettingsWindow(control, tmp_path, EXEC, open_exceptions=lambda: None)
+    window.show()
+    try:
+        assert control.state_calls >= 1  # R11: состояние перечитывается при показе
+        assert not window.auto_box.isEnabled()
+        assert not window.single_shift_box.isEnabled()
+        assert not window.down_label.isHidden()
+        assert window.down_label.text() == "Служба не работает"
+        control.push(State(available=True, auto=True, single_shift=False, layout="us"))
+        assert window.auto_box.isEnabled()
+        assert window.down_label.isHidden()
+    finally:
+        window.close()
+
+
+def test_settings_texts_version_and_buttons(qapp, tmp_path):
+    opened = []
+    window = SettingsWindow(FakeControl(), tmp_path, EXEC, open_exceptions=lambda: opened.append(1))
+    assert window.windowTitle() == "Switcher"
+    assert window.auto_box.text() == "Автопереключение"
+    assert window.single_shift_box.text() == "Single Shift"
+    hints = window.hint_label.text()
+    assert "Double Shift — исправить слово или выделение" in hints
+    assert "Single Shift — поменять раскладку" in hints
+    assert switcher.__version__ in window.version_label.text()
+    window.exceptions_button.click()
+    assert opened == [1]
+
+
+def test_settings_autostart_checkbox(qapp, tmp_path):
+    window = SettingsWindow(FakeControl(), tmp_path, EXEC, open_exceptions=lambda: None)
+    window.refresh()
+    assert not window.autostart_box.isChecked()
+    window.autostart_box.click()
+    assert is_enabled(tmp_path)
+    window.autostart_box.click()
+    assert not is_enabled(tmp_path)
+
+
+# --- исключения ---
+
+def _exceptions_window(tmp_path, control=None, apps=()):
+    programs = ProgramExceptions(tmp_path / "apps.toml")
+    words = ExceptionStore(tmp_path / "exceptions.txt")
+    window = ExceptionsWindow(control or FakeControl(), programs, words, apps=lambda: list(apps))
+    window.refresh()
+    return window, programs, words
+
+
+def _select(widget, text):
+    items = widget.findItems(text, Qt.MatchFlag.MatchExactly)
+    assert items, (text, _texts(widget))
+    widget.setCurrentItem(items[0])
+
+
+def test_exceptions_tabs_and_captions(qapp, tmp_path):
+    window, _, _ = _exceptions_window(tmp_path)
+    tabs = window.tabs
+    assert [tabs.tabText(i) for i in range(tabs.count())] == ["Для слов", "В программах"]
+    assert window.words_caption.text() == "Эти слова не исправляются"
+    assert window.programs_caption.text() == "Здесь автоисправление выключено"
+
+
+def test_exceptions_show_words_and_programs(qapp, tmp_path):
+    (tmp_path / "exceptions.txt").write_text("привет\nhello\n", encoding="utf-8")
+    (tmp_path / "apps.toml").write_text('[apps]\n"org.gnome.gedit" = "manual"\n', encoding="utf-8")
+    konsole = AppEntry("Konsole", "utilities-terminal", "org.kde.konsole", True)
+    window, _, _ = _exceptions_window(tmp_path, apps=[konsole])
+    assert _texts(window.words_list) == ["hello", "привет"]
+    programs = _texts(window.programs_list)
+    assert "Konsole (по умолчанию)" in programs  # имя из каталога
+    assert "org.gnome.gedit" in programs  # нет в каталоге — класс, без пометки
+    assert "steam_app_* (по умолчанию)" in programs
+
+
+def test_minus_removes_selected_word_from_file(qapp, tmp_path):
+    (tmp_path / "exceptions.txt").write_text("hello\nworld\n", encoding="utf-8")
+    window, _, words = _exceptions_window(tmp_path)
+    _select(window.words_list, "hello")
+    window.words_minus.click()
+    assert words.words() == ["world"]
+    assert _texts(window.words_list) == ["world"]
+
+
+def test_plus_adds_word_from_dialog(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kw: ("Слово", True))
+    window, _, words = _exceptions_window(tmp_path)
+    window.words_plus.click()
+    assert words.words() == ["слово"]
+    assert _texts(window.words_list) == ["слово"]
+
+
+def test_plus_word_error_is_shown_not_raised(qapp, tmp_path, monkeypatch, errors):
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kw: ("два слова", True))
+    window, _, words = _exceptions_window(tmp_path)
+    window.words_plus.click()
+    assert words.words() == []
+    assert len(errors) == 1
+
+
+def test_minus_word_unreadable_file_is_shown(qapp, tmp_path, errors):
+    path = tmp_path / "exceptions.txt"
+    path.write_text("hello\n", encoding="utf-8")
+    window, _, _ = _exceptions_window(tmp_path)
+    path.write_bytes(b"\xff\xfe\n")  # не UTF-8 — ValueError
+    _select(window.words_list, "hello")
+    window.words_minus.click()
+    assert len(errors) == 1
+    assert path.read_bytes() == b"\xff\xfe\n"
+
+
+def test_remove_builtin_program_writes_auto_and_reloads(qapp, tmp_path):
+    control = FakeControl()
+    window, programs, _ = _exceptions_window(tmp_path, control)
+    _select(window.programs_list, "steam (по умолчанию)")
+    window.programs_minus.click()
+    assert "steam" not in [p.app_class for p in programs.list()]
+    assert control.calls == [("reload_rules",)]
+    assert "steam (по умолчанию)" not in _texts(window.programs_list)
+
+
+def test_add_program_from_picker_and_reload(qapp, tmp_path, monkeypatch):
+    control = FakeControl()
+    window, programs, _ = _exceptions_window(tmp_path, control)
+    monkeypatch.setattr(window, "_pick_program", lambda: ("foot", True))
+    window.programs_plus.click()
+    assert ("foot", "terminal") in [(p.app_class, p.mode.value) for p in programs.list()]
+    assert control.calls == [("reload_rules",)]
+    assert "foot" in _texts(window.programs_list)
+
+
+def test_program_edit_error_is_shown_without_reload(qapp, tmp_path, monkeypatch, errors):
+    control = FakeControl()
+    (tmp_path / "apps.toml").write_text("version = 1\n", encoding="utf-8")  # не записать без потерь
+    window, _, _ = _exceptions_window(tmp_path, control)
+    monkeypatch.setattr(window, "_pick_program", lambda: ("foot", False))
+    window.programs_plus.click()
+    _select(window.programs_list, "steam (по умолчанию)")
+    window.programs_minus.click()
+    assert len(errors) == 2
+    assert control.calls == []
+    assert (tmp_path / "apps.toml").read_text(encoding="utf-8") == "version = 1\n"
+
+
+# --- выбор программы ---
+
+def _desktop(directory, name, body):
+    (directory / f"{name}.desktop").write_text(
+        "[Desktop Entry]\nType=Application\n" + body, encoding="utf-8")
+
+
+def test_app_picker_hides_excluded_and_detects_terminal(qapp, tmp_path):
+    _desktop(tmp_path, "foot", "Name=Foot\nCategories=System;TerminalEmulator;\n")
+    _desktop(tmp_path, "org.kde.konsole", "Name=Konsole\nCategories=System;TerminalEmulator;\n")
+    _desktop(tmp_path, "org.kde.kate", "Name=Kate\nCategories=Utility;\n")
+    _desktop(tmp_path, "gedit", "Name=Gedit\nStartupWMClass=org.gnome.gedit\n")
+    apps = installed_apps([tmp_path])
+    control = FakeControl()
+    control.windows = ["org.kde.dolphin", "steam_app_42", "org.kde.kate"]
+    excluded = ["org.kde.konsole", "org.gnome.gedit", "steam_app_*"]
+    picker = AppPicker(control, apps, excluded)
+    texts = _texts(picker.list)
+    assert texts == ["Открытые окна", "org.kde.dolphin", "Kate", "Установленные", "Foot"]
+    _select(picker.list, "Foot")
+    picker.accept()
+    assert picker.selected() == ("foot", True)
+
+
+def test_app_picker_search_and_open_window_class(qapp, tmp_path):
+    _desktop(tmp_path, "org.kde.kate", "Name=Kate\nCategories=Utility;\n")
+    control = FakeControl()
+    control.windows = ["org.kde.Kate"]  # точный класс окна из KWin
+    picker = AppPicker(control, installed_apps([tmp_path]), [])
+    picker.search.setText("kat")
+    visible = [picker.list.item(i).text() for i in range(picker.list.count())
+               if not picker.list.item(i).isHidden()]
+    assert visible == ["Открытые окна", "Kate"]
+    picker.search.setText("zzz")
+    assert all(picker.list.item(i).isHidden() for i in range(picker.list.count()))
+    picker.search.setText("")
+    _select(picker.list, "Kate")
+    picker.accept()
+    assert picker.selected() == ("org.kde.Kate", False)
+
+
+def test_app_picker_header_is_not_a_result(qapp):
+    control = FakeControl()
+    control.windows = ["org.kde.dolphin"]
+    picker = AppPicker(control, [], [])
+    _select(picker.list, "Открытые окна")
+    picker.accept()
+    assert picker.selected() is None
+
+
+# --- трей ---
+
+def _tray(control, tmp_path):
+    settings = SettingsWindow(control, tmp_path, EXEC, open_exceptions=lambda: None)
+    exceptions, _, _ = _exceptions_window(tmp_path, control)
+    return Tray(control, settings, exceptions, tmp_path, EXEC), settings, exceptions
+
+
+def test_tray_menu_and_icon_follow_state(qapp, tmp_path):
+    control = FakeControl()
+    tray, _, _ = _tray(control, tmp_path)
+    menu = tray.contextMenu()
+    texts = [a.text() for a in menu.actions() if not a.isSeparator()]
+    assert texts == ["Настройки", "Исключения", "Автозапуск", "Выйти"]
+    assert _image(tray.icon()) == _image(render_icon("us", True, True))
+    control.push(State(available=True, auto=False, single_shift=False, layout="ru"))
+    assert _image(tray.icon()) == _image(render_icon("ru", False, True))
+
+
+def test_tray_menu_rereads_state_and_autostart(qapp, tmp_path):
+    control = FakeControl()
+    tray, _, _ = _tray(control, tmp_path)
+    control.current = State(available=False, auto=False, single_shift=False, layout="")
+    before = control.state_calls
+    tray.contextMenu().aboutToShow.emit()
+    assert control.state_calls == before + 1  # R11
+    assert _image(tray.icon()) == _image(render_icon("", False, False))
+    autostart = tray.autostart_action
+    assert autostart.isCheckable() and not autostart.isChecked()
+    autostart.trigger()
+    assert is_enabled(tmp_path)
+
+
+def test_tray_click_opens_settings(qapp, tmp_path):
+    tray, settings, _ = _tray(FakeControl(), tmp_path)
+    tray.activated.emit(tray.ActivationReason.Trigger)
+    try:
+        assert settings.isVisible()
+    finally:
+        settings.close()
+
+
+# --- приложение ---
+
+def test_second_instance_exits_without_tray(qapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    created = []
+    monkeypatch.setattr(tray_app, "Tray", lambda *a, **kw: created.append(a))
+    held = QLockFile(str(tmp_path / "switcher-tray.lock"))
+    held.setStaleLockTime(0)
+    assert held.tryLock(0)
+    try:
+        assert tray_app.main() == 0
+    finally:
+        held.unlock()
+    assert created == []
+
+
+def test_tray_app_does_not_load_input_or_dbus_fast():
+    code = ("import sys; import switcher.ui.app; "
+            "print(sorted(m for m in ('evdev', 'dbus_fast') if m in sys.modules))")
+    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True,
+                         text=True, timeout=10, check=True)
+    assert out.stdout.strip() == "[]"

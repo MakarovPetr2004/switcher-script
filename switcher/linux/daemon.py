@@ -16,6 +16,7 @@ from pathlib import Path
 
 from switcher.core.engine import Engine
 from switcher.core.events import Click, FocusChanged, Key, LayoutChanged
+from switcher.core.paths import paths
 from switcher.core.rules import AppRules
 from switcher.core.store import ExceptionStore, StateStore
 from switcher.linux.hardening import disable_core_dumps
@@ -24,12 +25,6 @@ from switcher.linux.wire import decode
 log = logging.getLogger("switcher")
 
 _MAX_LINE = 64  # строка протокола короче; длиннее — мусор, отбрасываем
-
-
-def paths(home: Path) -> tuple[Path, Path, Path]:
-    """apps.toml, exceptions.txt, state.json."""
-    data = home / ".local/share/switcher"
-    return home / ".config/switcher/apps.toml", data / "exceptions.txt", data / "state.json"
 
 
 Event = Key | Click | LayoutChanged | FocusChanged
