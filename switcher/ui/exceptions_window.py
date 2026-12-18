@@ -3,9 +3,10 @@
 from collections.abc import Callable
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import (
-    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-    QPushButton, QTabWidget, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from switcher import APP_NAME
@@ -14,24 +15,39 @@ from switcher.core.store import ExceptionStore
 from switcher.ui.app_picker import AppPicker, app_icon
 from switcher.ui.control import Control
 from switcher.ui.linux.catalog import AppEntry, entry_for_class, installed_apps
+from switcher.ui.theme import SURFACE
+from switcher.ui.widgets import SegmentedControl
 
 TITLE = APP_NAME
 _CLASS = Qt.ItemDataRole.UserRole  # класс окна (или "<префикс>*") у строки программы
 
 
 def _tab(caption: str) -> tuple[QWidget, QLabel, QListWidget, QPushButton, QPushButton]:
+    """Список и снизу сдвоенная кнопка «+ | −» с подписью."""
     page = QWidget()
-    label = QLabel(caption)
     items = QListWidget()
-    plus, minus = QPushButton("+"), QPushButton("−")
-    buttons = QHBoxLayout()
-    buttons.addWidget(plus)
-    buttons.addWidget(minus)
-    buttons.addStretch()
+    items.setAlternatingRowColors(True)
+    plus_minus = QFrame()
+    plus_minus.setObjectName("plusMinus")
+    plus, minus = QPushButton("+", plus_minus), QPushButton("−", plus_minus)
+    plus.setObjectName("plus")
+    pair = QHBoxLayout(plus_minus)
+    pair.setContentsMargins(0, 0, 0, 0)
+    pair.setSpacing(0)
+    pair.addWidget(plus)
+    pair.addWidget(minus)
+    label = QLabel(caption)
+    label.setObjectName("muted")
+    bottom = QHBoxLayout()
+    bottom.addWidget(plus_minus)
+    bottom.addSpacing(16)
+    bottom.addWidget(label)
+    bottom.addStretch()
     layout = QVBoxLayout(page)
-    layout.addWidget(label)
-    layout.addWidget(items)
-    layout.addLayout(buttons)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(14)
+    layout.addWidget(items, 1)
+    layout.addLayout(bottom)
     return page, label, items, plus, minus
 
 
@@ -48,11 +64,22 @@ class ExceptionsWindow(QWidget):
         self._load_apps = apps
         self._apps: list[AppEntry] = []
         self.setWindowTitle(TITLE)
-        self.resize(420, 480)
+        self.resize(480, 520)
+        palette = self.palette()
+        palette.setColor(QPalette.ColorRole.Window, QColor(SURFACE))
+        self.setPalette(palette)
+        self.setAutoFillBackground(True)
 
+        self.title_label = QLabel("Правила автопереключения")
+        self.title_label.setObjectName("title")
+        self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.segments = SegmentedControl(["Для слов", "В программах"])
+        # вкладки остаются QTabWidget (их API у тестов и логики), полоса — сегменты сверху
         self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().hide()
         page, self.words_caption, self.words_list, self.words_plus, self.words_minus = _tab(
-            "Эти слова не исправляются")
+            f"{APP_NAME} не будет исправлять эти слова")
         self.tabs.addTab(page, "Для слов")
         page, self.programs_caption, self.programs_list, self.programs_plus, \
             self.programs_minus = _tab("Здесь автоисправление выключено")
@@ -61,11 +88,21 @@ class ExceptionsWindow(QWidget):
         # необработанное исключение в виртуальном методе PyQt6 роняет весь процесс трея
         self.error_label = QLabel()
         self.error_label.setWordWrap(True)
-        self.error_label.setStyleSheet("color: #da4453;")
+        self.error_label.setObjectName("danger")
         self.error_label.hide()
+        segments = QHBoxLayout()
+        segments.addStretch()
+        segments.addWidget(self.segments)
+        segments.addStretch()
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 18, 22, 20)
+        layout.setSpacing(14)
+        layout.addWidget(self.title_label)
         layout.addWidget(self.error_label)
-        layout.addWidget(self.tabs)
+        layout.addLayout(segments)
+        layout.addWidget(self.tabs, 1)
+
+        self.segments.currentChanged.connect(self.tabs.setCurrentIndex)
 
         self.words_plus.clicked.connect(self._add_word)
         self.words_minus.clicked.connect(self._remove_word)

@@ -5,7 +5,7 @@ pytest.importorskip("PyQt6")
 from PyQt6.QtCore import Qt  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
 
-from switcher.ui.widgets import RoundToggle  # noqa: E402
+from switcher.ui.widgets import RoundToggle, SegmentedControl  # noqa: E402
 
 
 def finish(toggle):
@@ -114,3 +114,36 @@ def test_settle_jumps_to_final_state(qapp):
     t.settle()
     assert t.progress() == 1.0
     assert t.animation.state() == t.animation.State.Stopped
+
+
+def test_segments_switch_and_signal(qapp):
+    s = SegmentedControl(["Для слов", "В программах"])
+    s.show()
+    seen = []
+    s.currentChanged.connect(seen.append)
+    assert s.currentIndex() == 0 and s.buttons[0].isChecked()
+    s.buttons[1].click()
+    assert s.currentIndex() == 1 and seen == [1]
+    assert not s.buttons[0].isChecked()
+    s.setCurrentIndex(1)
+    assert seen == [1]  # без смены — без сигнала
+    assert s.animation.duration() == 200
+    s.animation.setCurrentTime(s.animation.duration())
+    assert s.highlight.geometry().center().x() == s.buttons[1].geometry().center().x()
+    s.setCurrentIndex(0)
+    assert seen == [1, 0] and s.buttons[0].isChecked()
+
+
+def test_segment_click_on_current_keeps_it_checked(qapp):
+    s = SegmentedControl(["a", "b"])
+    s.buttons[0].click()
+    assert s.buttons[0].isChecked() and s.currentIndex() == 0
+
+
+def test_segments_highlight_under_buttons(qapp):
+    s = SegmentedControl(["a", "b"])
+    s.show()
+    qapp.processEvents()
+    assert s.highlight.geometry() == s.buttons[0].geometry()
+    children = s.children()
+    assert children.index(s.highlight) < children.index(s.buttons[0])

@@ -41,6 +41,7 @@ QFrame#plusMinus QPushButton {{
     border: none; background: transparent; color: {TEXT}; font-size: 15pt;
     min-width: 44px; max-width: 44px; min-height: 32px; max-height: 32px;
 }}
+QFrame#plusMinus QPushButton#plus {{ border-right: 1px solid #5d6067; }}
 QFrame#plusMinus QPushButton:hover {{ color: {ACCENT}; }}
 QFrame#plusMinus QPushButton:disabled {{ color: {MUTED}; }}
 QListWidget {{

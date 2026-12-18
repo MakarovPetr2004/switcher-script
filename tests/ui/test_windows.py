@@ -208,8 +208,25 @@ def test_exceptions_tabs_and_captions(qapp, tmp_path):
     window, _, _ = _exceptions_window(tmp_path)
     tabs = window.tabs
     assert [tabs.tabText(i) for i in range(tabs.count())] == ["Для слов", "В программах"]
-    assert window.words_caption.text() == "Эти слова не исправляются"
+    assert [b.text() for b in window.segments.buttons] == ["Для слов", "В программах"]
+    assert window.tabs.tabBar().isHidden()
+    assert window.title_label.text() == "Правила автопереключения"
+    assert window.title_label.objectName() == "title"
+    assert window.words_caption.text() == "MSwitcher не будет исправлять эти слова"
     assert window.programs_caption.text() == "Здесь автоисправление выключено"
+    assert window.words_caption.objectName() == window.programs_caption.objectName() == "muted"
+    assert window.error_label.objectName() == "danger"
+    assert window.words_list.alternatingRowColors() and window.programs_list.alternatingRowColors()
+    assert window.words_plus.parent().objectName() == "plusMinus"
+    assert window.words_minus.parent() is window.words_plus.parent()
+
+
+def test_segments_switch_tabs(qapp, tmp_path):
+    window, _, _ = _exceptions_window(tmp_path)
+    window.segments.buttons[1].click()
+    assert window.tabs.currentIndex() == 1
+    window.segments.buttons[0].click()
+    assert window.tabs.currentIndex() == 0
 
 
 def test_exceptions_show_words_and_programs(qapp, tmp_path):

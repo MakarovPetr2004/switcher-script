@@ -1,10 +1,14 @@
 """Рисованные элементы окон: круглая кнопка-переключатель и сегменты вкладок."""
 
-from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QVariantAnimation
+from PyQt6.QtCore import (
+    QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QVariantAnimation, pyqtSignal,
+)
 from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
-from PyQt6.QtWidgets import QAbstractButton, QWidget
+from PyQt6.QtWidgets import QAbstractButton, QButtonGroup, QHBoxLayout, QPushButton, QWidget
 
 from switcher.ui.theme import ACCENT, OFF, TEXT
+
+_SEGMENTS_BG = QColor("#33363b")
 
 TOGGLE_MS = 200  # переход «выкл ↔ вкл» и переезд плашки сегментов
 HOVER_MS = 150   # подсветка при наведении
@@ -165,3 +169,91 @@ class RoundToggle(QAbstractButton):
         """Значок питания: дуга 300° и вертикальная черта."""
         p.drawArc(QRectF(c.x() - 22, c.y() - 20, 44, 44), 120 * 16, 300 * 16)
         p.drawLine(QPointF(c.x(), c.y() - 26), QPointF(c.x(), c.y() - 2))
+
+
+class SegmentedControl(QWidget):
+    """Переключатель вкладок: подписи в ряд, под активной — плашка цвета акцента.
+
+    currentChanged(int) — только при смене индекса. Видимая плашка переезжает за
+    TOGGLE_MS, скрытая — встаёт на место сразу.
+    """
+
+    currentChanged = pyqtSignal(int)
+
+    def __init__(self, labels: list[str], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._index = 0
+        # создана раньше кнопок — рисуется под ними
+        self.highlight = QWidget(self)
+        self.highlight.setObjectName("segmentHighlight")
+        self.highlight.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.highlight.setStyleSheet(f"#segmentHighlight {{ background: {ACCENT};"
+                                     " border-radius: 6px; }")
+        self.setStyleSheet(
+            "QPushButton { border: none; border-radius: 6px; background: transparent;"
+            f" padding: 0 18px; min-height: 32px; font-weight: bold; font-size: 11pt;"
+            f" color: {TEXT}; }}"
+            "QPushButton:hover, QPushButton:checked { color: #ffffff; }")
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+        self.buttons: list[QPushButton] = []
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(3, 3, 3, 3)
+        layout.setSpacing(0)
+        for index, label in enumerate(labels):
+            button = QPushButton(label, self)
+            button.setCheckable(True)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._group.addButton(button, index)
+            layout.addWidget(button)
+            self.buttons.append(button)
+        if self.buttons:
+            self.buttons[0].setChecked(True)
+        self._group.idClicked.connect(self.setCurrentIndex)
+
+        self.animation = QPropertyAnimation(self.highlight, b"geometry", self)
+        self.animation.setDuration(TOGGLE_MS)
+        self.animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+
+    def currentIndex(self) -> int:
+        return self._index
+
+    def setCurrentIndex(self, index: int) -> None:
+        if not 0 <= index < len(self.buttons):
+            return
+        self.buttons[index].setChecked(True)
+        if index == self._index:
+            return
+        self._index = index
+        self._move_highlight(animated=self.isVisible())
+        self.currentChanged.emit(index)
+
+    def _move_highlight(self, animated: bool) -> None:
+        if not self.buttons:
+            return
+        target = self.buttons[self._index].geometry()
+        self.animation.stop()
+        if animated:
+            self.animation.setStartValue(self.highlight.geometry())
+            self.animation.setEndValue(target)
+            self.animation.start()
+        else:
+            self.highlight.setGeometry(target)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._move_highlight(animated=False)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._move_highlight(animated=False)
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_SEGMENTS_BG)
+            p.drawRoundedRect(QRectF(self.rect()), 8, 8)
+        finally:
+            p.end()
