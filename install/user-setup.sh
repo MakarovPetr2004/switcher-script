@@ -108,7 +108,9 @@ edit_caps_option() {
     old="$(kreadconfig6 --file kxkbrc --group Layout --key Options)"
     new="$(/usr/bin/python3 -I "$HERE/kxkb_options.py" "$1" "$CAPS_OPTION" "$old")"
     if [[ "$new" != "$old" ]]; then
-        kwriteconfig6 --file kxkbrc --group Layout --key Options "$new"
+        # --notify: KWin 6.8 перечитывает kxkbrc по уведомлению KConfig, сигнал
+        # reloadConfig он игнорирует (без уведомления Caps Lock до перезахода прежний)
+        kwriteconfig6 --file kxkbrc --group Layout --key Options --notify "$new"
         timeout 2 dbus-send --session --type=signal /Layouts \
             org.kde.keyboard.reloadConfig || true
     fi

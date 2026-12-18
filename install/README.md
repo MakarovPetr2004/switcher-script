@@ -43,7 +43,9 @@ sudo -k
   затирает — уже сохранённые файлы и строки не меняются;
 - делает Caps Lock обычным: убирает `grp:caps_toggle` из `Options` в `~/.config/kxkbrc`
   (остальные опции и их порядок сохраняются, `install/kxkb_options.py`) и просит KDE
-  перечитать настройки. Если Caps Lock всё ещё переключает раскладку — перезайдите в
+  перечитать настройки: KWin применяет раскладку по уведомлению `kwriteconfig6 --notify`.
+  Что KWin выдаёт программам на самом деле, видно по `xkbcli dump-keymap-wayland`
+  (строка `key <CAPS>`). Если Caps Lock всё ещё переключает раскладку — перезайдите в
   сессию;
 - кладёт `net.local.switcher-tray.desktop` в `~/.config/autostart/` (или
   `$XDG_CONFIG_HOME/autostart/`) и запускает трей. Уже запущенный трей

@@ -147,6 +147,48 @@ def test_user_setup_calls_kxkb_options_and_reload():
     assert 'TRAY_ID="net.local.switcher-tray"' in text
 
 
+def _run_edit_caps_option(tmp_path: Path, action: str, options: str) -> list[str]:
+    """edit_caps_option из user-setup.sh с заглушками kreadconfig6/kwriteconfig6/dbus-send;
+    возвращает строки аргументов kwriteconfig6. Сам скрипт целиком не запускается."""
+    text = (INSTALL / "user-setup.sh").read_text()
+    body = re.search(r"^edit_caps_option\(\) \{\n.*?^\}\n", text, re.S | re.M).group(0)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "kwrite.log"
+    stubs = {
+        "kreadconfig6": f'printf %s "{options}"',
+        "kwriteconfig6": f'printf "%s\\n" "$*" >> "{log}"',
+        "dbus-send": "true",
+    }
+    for name, code in stubs.items():
+        stub = bin_dir / name
+        stub.write_text(f"#!/bin/bash\n{code}\n")
+        stub.chmod(0o755)
+    script = (f'set -euo pipefail\nHERE="{INSTALL}"\nCAPS_OPTION="grp:caps_toggle"\n'
+              f"{body}edit_caps_option {action}\n")
+    subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=5,
+                   check=True, env={"PATH": f"{bin_dir}:/usr/bin:/bin"})
+    return log.read_text().splitlines() if log.exists() else []
+
+
+@pytest.mark.parametrize("action, options, expected", [
+    ("remove", "grp:caps_toggle,compose:ralt", "compose:ralt"),
+    ("add", "compose:ralt", "compose:ralt,grp:caps_toggle"),
+])
+def test_edit_caps_option_notifies_kwin(tmp_path, action, options, expected):
+    """KWin 6.8 перечитывает kxkbrc по уведомлению KConfig (--notify), сигнал
+    org.kde.keyboard.reloadConfig он игнорирует: без --notify Caps Lock до перезахода
+    продолжал менять раскладку."""
+    writes = _run_edit_caps_option(tmp_path, action, options)
+    assert len(writes) == 1
+    assert "--notify" in writes[0].split()
+    assert writes[0].split()[-1] == expected
+
+
+def test_edit_caps_option_skips_unchanged(tmp_path):
+    assert _run_edit_caps_option(tmp_path, "remove", "compose:ralt") == []
+
+
 def _tray_pattern() -> str:
     """TRAY_PATTERN из user-setup.sh: только строки присваивания, сам скрипт не запускается."""
     lines = [line for line in (INSTALL / "user-setup.sh").read_text().splitlines()
