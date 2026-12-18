@@ -16,10 +16,12 @@ from switcher import APP_NAME
 from switcher.core.paths import paths
 from switcher.core.program_exceptions import ProgramExceptions
 from switcher.core.store import ExceptionStore
+from switcher.ui.app_icon import app_icon
 from switcher.ui.autostart import AUTOSTART_ID
 from switcher.ui.exceptions_window import ExceptionsWindow
 from switcher.ui.linux.dbus_control import DbusControl
 from switcher.ui.settings_window import SettingsWindow
+from switcher.ui.theme import apply_theme
 from switcher.ui.tray import Tray, present
 
 EXEC_LINE = "/usr/bin/python3 -I /usr/local/lib/switcher/switcher_tray.py"
@@ -43,6 +45,15 @@ def _log_exception(exc_type, exc, tb) -> None:
           file=sys.stderr, end="")
 
 
+def setup_app(app: QApplication) -> None:
+    """Имя, id .desktop, жизнь без окон, тёмная тема и иконка — до создания окон."""
+    app.setApplicationName(APP_NAME)
+    app.setDesktopFileName(AUTOSTART_ID)
+    app.setQuitOnLastWindowClosed(False)
+    apply_theme(app)
+    app.setWindowIcon(app_icon())
+
+
 def main() -> int:
     """Второй экземпляр выходит с кодом 0, ничего не создав; lock не создать — код 1."""
     path = _lock_path()
@@ -56,9 +67,7 @@ def main() -> int:
     sys.excepthook = _log_exception
     try:
         app = QApplication.instance() or QApplication(sys.argv)
-        app.setApplicationName(APP_NAME)
-        app.setDesktopFileName(AUTOSTART_ID)
-        app.setQuitOnLastWindowClosed(False)
+        setup_app(app)
 
         home = Path.home()
         apps_path, words_path, _ = paths(home)

@@ -3,9 +3,11 @@
 from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 
+from switcher.ui.theme import ACCENT
+
 SIZES = (22, 44)
 
-_ACTIVE = QColor("#3daee9")  # автопереключение включено
+_ACTIVE = QColor(ACCENT)  # автопереключение включено
 _INACTIVE = QColor("#7f8c8d")  # выключено — серая
 _TEXT = QColor("#ffffff")
 _MARK = QColor("#da4453")  # служба не работает

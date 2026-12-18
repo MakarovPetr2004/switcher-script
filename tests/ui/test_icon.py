@@ -28,3 +28,7 @@ def test_layout_changes_picture(qapp):
 
 def test_unavailable_is_marked(qapp):
     assert _image(render_icon("us", False, False)) != _image(render_icon("us", False, True))
+
+
+def test_active_icon_uses_accent(qapp):
+    assert _image(render_icon("us", True, True)).pixelColor(2, 11).name() == "#7c5cff"
