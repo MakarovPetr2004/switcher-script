@@ -223,9 +223,11 @@ class Engine:
             self._emitter.replace(erase, strokes, before=before)
             erase, before = 0, ()
         self._tracker.relayout([k.layout for k in fix.word])
-        self._exceptions.add(as_typed_core(fix.word))
+        # сначала забыть исправление: если запись исключения упадёт, повторный двойной тап
+        # не должен напечатать слово ещё раз
         self._last_auto = None
         self._learn = None
+        self._exceptions.add(as_typed_core(fix.word))
 
     def _convert_last_word(self) -> None:
         """Переписать слово под курсором: однородное — целиком в другую раскладку,

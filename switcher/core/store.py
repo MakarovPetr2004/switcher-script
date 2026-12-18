@@ -33,12 +33,21 @@ class ExceptionStore:
     def __init__(self, path: Path) -> None:
         self._path = path
 
-    def _words(self) -> set[str]:
+    def _read_for_write(self) -> set[str]:
+        """Слова для перезаписи файла. Пустое множество — только если файла нет: при ошибке
+        чтения исключение пробрасывается, иначе перезапись стёрла бы все слова."""
         try:
             text = self._path.read_text(encoding="utf-8")
-        except OSError:
+        except FileNotFoundError:
             return set()
         return {line.strip().lower() for line in text.splitlines() if line.strip()}
+
+    def _words(self) -> set[str]:
+        """Для проверки и показа: нечитаемый файл — как пустой."""
+        try:
+            return self._read_for_write()
+        except OSError:
+            return set()
 
     def _save(self, words: set[str]) -> None:
         _atomic_write(self._path, "".join(word + "\n" for word in sorted(words)))
@@ -50,20 +59,21 @@ class ExceptionStore:
         return sorted(self._words())
 
     def add(self, word: str) -> None:
-        """Пустое и уже известное слово — без записи; пробельный символ внутри — ValueError."""
+        """Пустое и уже известное слово — без записи; пробельный символ внутри — ValueError;
+        файл есть, но не читается — OSError, файл не тронут."""
         word = word.strip().lower()
         if not word:
             return
         if any(char.isspace() for char in word):
             raise ValueError(f"исключение — одно слово без пробелов: {word!r}")
-        words = self._words()
+        words = self._read_for_write()
         if word in words:
             return
         self._save(words | {word})
 
     def remove(self, word: str) -> None:
         word = word.strip().lower()
-        words = self._words()
+        words = self._read_for_write()
         if word not in words:
             return
         self._save(words - {word})

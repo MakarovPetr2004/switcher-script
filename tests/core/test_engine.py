@@ -595,3 +595,29 @@ def test_state(tmp_path):
     assert h.engine.state() == (True, False)
     assert h.engine.toggle_auto() is False
     assert h.engine.state() == (False, False)
+
+
+def test_undo_forgotten_even_if_learning_fails(tmp_path):
+    """Запись исключения упала после отката: второй двойной тап ведёт себя как после
+    удачного отката (переводит слово из трекера), а не откатывает то же исправление снова."""
+
+    def second_double_tap(h):
+        h.type(GHBDTN + ["Space"])
+        h.double_tap()
+        calls = len(h.port.calls)
+        h.double_tap()
+        return h.port.calls[calls:]
+
+    expected = second_double_tap(Harness(tmp_path / "ok"))
+    h = Harness(tmp_path / "fail")
+    h.type(GHBDTN + ["Space"])
+
+    def fail(word):
+        raise PermissionError("exceptions.txt")
+
+    h.exceptions.add = fail
+    with pytest.raises(PermissionError):
+        h.double_tap()
+    calls = len(h.port.calls)
+    h.double_tap()
+    assert h.port.calls[calls:] == expected

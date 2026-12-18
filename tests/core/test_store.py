@@ -150,3 +150,19 @@ def test_remove_word_keeps_others(tmp_path: Path):
     assert [p.name for p in path.parent.iterdir()] == ["e.txt"]  # temp не остаётся
     store.remove("нет-такого")
     assert store.words() == ["slovo", "привет"]
+
+
+@pytest.mark.parametrize("op", ["add", "remove"])
+def test_unreadable_exceptions_file_not_overwritten(tmp_path: Path, op):
+    path = tmp_path / "e.txt"
+    path.write_text("старое\nслово\n")
+    path.chmod(0o200)  # есть, но не читается; каталог доступен на запись
+    store = ExceptionStore(path)
+    try:
+        with pytest.raises(OSError):
+            getattr(store, op)("слово" if op == "remove" else "новое")
+        assert "старое" not in store  # проверка вхождения по-прежнему не падает
+    finally:
+        path.chmod(0o600)
+    assert path.read_text() == "старое\nслово\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["e.txt"]
