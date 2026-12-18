@@ -69,8 +69,14 @@ def check_dependencies() -> None:
             sys.exit(1)
 
 
-def clipboard_flow(direction: str | None = None, dry_run: bool = False,
-                    fix_layout: bool = False) -> None:
+def result_language(text: str) -> str:
+    """Раскладка результата: `ru`, если кириллицы больше, чем латиницы, иначе `us`."""
+    cyrillic = sum('\u0400' <= ch <= '\u04ff' for ch in text)
+    latin = sum(ch.isascii() and ch.isalpha() for ch in text)
+    return "ru" if cyrillic > latin else "us"
+
+
+def clipboard_flow(direction: str | None = None, dry_run: bool = False) -> None:
     import subprocess, time
 
     copy_delay = float(os.environ.get("CONVERT_LAYOUT_COPY_DELAY", "0.15"))
@@ -122,9 +128,12 @@ def clipboard_flow(direction: str | None = None, dry_run: bool = False,
     if old_clipboard is not None:
         subprocess.run(["wl-copy"], input=old_clipboard, text=True)
 
-    if fix_layout:
-        # Caps_Lock через ydotool: 58=capslock
-        subprocess.run(["ydotool", "key", "58:1", "58:0"])
+    # Лениво: ядро будет импортировать таблицы отсюда и не должно тянуть Linux-код.
+    from switcher.linux.kde_layout_cli import set_layout
+    try:
+        set_layout(result_language(result))
+    except Exception as exc:  # KDE недоступен — конвертация уже выполнена
+        print(f"Не удалось переключить раскладку: {exc}", file=sys.stderr)
 
 
 def main() -> None:
@@ -139,8 +148,6 @@ def main() -> None:
                         help="принудительное направление конвертации")
     parser.add_argument("--dry-run", action="store_true",
                         help="вывести результат без вставки через ydotool")
-    parser.add_argument("--fix-layout", action="store_true",
-                        help="компенсировать тогл раскладки (для Super+CapsLock)")
     args = parser.parse_args()
 
     if args.stdin:
@@ -148,8 +155,7 @@ def main() -> None:
         sys.stdout.write(convert_text(text, direction=args.direction))
     else:
         check_dependencies()
-        clipboard_flow(direction=args.direction, dry_run=args.dry_run,
-                       fix_layout=args.fix_layout)
+        clipboard_flow(direction=args.direction, dry_run=args.dry_run)
 
 
 if __name__ == "__main__":

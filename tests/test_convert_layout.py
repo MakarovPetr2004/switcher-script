@@ -1,4 +1,5 @@
 import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -187,3 +188,51 @@ class TestBinaryClipboard(unittest.TestCase):
 
     def test_empty_clipboard_exits_quietly(self):
         self.assertEqual(self._flow_with_clipboard(b""), 0)
+
+
+class TestResultLanguage(unittest.TestCase):
+
+    def test_result_language(self):
+        self.assertEqual(convert_layout.result_language("привет мир"), "ru")
+        self.assertEqual(convert_layout.result_language("hello"), "us")
+        self.assertEqual(convert_layout.result_language("привет hello world"), "us")
+
+    def test_no_letters_defaults_to_us(self):
+        self.assertEqual(convert_layout.result_language("123 !?"), "us")
+
+
+class TestSetLayoutAfterConversion(unittest.TestCase):
+
+    def _flow(self, clipboard: bytes, set_layout_side_effect=None):
+        def fake_run(cmd, *args, **kwargs):
+            stdout = clipboard if cmd[0] == "wl-paste" else b""
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout)
+
+        with mock.patch("subprocess.run", side_effect=fake_run), \
+             mock.patch("time.sleep"), \
+             mock.patch("switcher.linux.kde_layout_cli.set_layout",
+                        side_effect=set_layout_side_effect) as set_layout:
+            convert_layout.clipboard_flow()
+        return set_layout
+
+    def test_clipboard_flow_sets_layout_of_result(self):
+        set_layout = self._flow(b"ghbdtn")
+        set_layout.assert_called_once_with("ru")
+
+    def test_clipboard_flow_sets_us_for_latin_result(self):
+        set_layout = self._flow("руддщ".encode())
+        set_layout.assert_called_once_with("us")
+
+    def test_set_layout_failure_does_not_crash_flow(self):
+        # KDE недоступен — флоу не падает, ошибка уходит в stderr
+        with mock.patch("sys.stderr") as err:
+            self._flow(b"ghbdtn", set_layout_side_effect=OSError("no bus"))
+        self.assertTrue(err.write.called)
+
+    def test_fix_layout_flag_removed(self):
+        result = subprocess.run(
+            [sys.executable, "convert_layout.py", "--stdin", "--fix-layout"],
+            input="x", capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--fix-layout", result.stderr)
