@@ -180,3 +180,13 @@ def test_serve_end_to_end_on_private_bus(bus_address, monkeypatch, tmp_path):
     assert typed == [("bs", 7), ("type", 7)]
     assert toggled is False
     assert (tmp_path / ".local/share/switcher/state.json").exists()
+
+
+def test_parse_args_fd():
+    assert daemon.parse_args(["--fd", "7"]).fd == 7
+
+
+def test_parse_args_requires_fd():
+    import pytest
+    with pytest.raises(SystemExit):
+        daemon.parse_args([])

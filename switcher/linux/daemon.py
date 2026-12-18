@@ -4,6 +4,7 @@
 дескрипторы hunspell не потокобезопасны. Нажатия клавиш не пишутся ни в лог, ни на диск.
 """
 
+import argparse
 import asyncio
 import ctypes
 import logging
@@ -141,6 +142,13 @@ async def serve(fd: int) -> None:
     log.info("остановлен: %s", "fd закрыт" if done.done() else "шина отключена")
 
 
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    """Командная строка от inputd: `--fd N` — унаследованный конец socketpair."""
+    parser = argparse.ArgumentParser(prog="switcher-daemon")
+    parser.add_argument("--fd", type=int, required=True)
+    return parser.parse_args(argv)
+
+
 def main(fd: int) -> None:
     logging.basicConfig(
         level=logging.DEBUG if os.environ.get("SWITCHER_DEBUG") else logging.INFO,
@@ -151,4 +159,4 @@ def main(fd: int) -> None:
 
 
 if __name__ == "__main__":
-    main(int(sys.argv[1]))
+    main(parse_args(sys.argv[1:]).fd)
