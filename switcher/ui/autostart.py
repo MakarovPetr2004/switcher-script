@@ -46,7 +46,7 @@ def set_enabled(enabled: bool, home: Path, exec_line: str) -> None:
         "Name=MSwitcher\n"
         "Comment=Автопереключатель раскладки\n"
         f"Exec={exec_line}\n"
-        "Icon=input-keyboard\n"
+        "Icon=mswitcher\n"
         "Terminal=false\n"
         "X-KDE-autostart-after=panel\n"
     )

@@ -80,3 +80,8 @@ def test_relative_xdg_config_home_is_ignored(tmp_path, monkeypatch):
 def test_desktop_file_name(tmp_path):
     set_enabled(True, tmp_path, EXEC)
     assert "Name=MSwitcher\n" in _file(tmp_path).read_text(encoding="utf-8")
+
+
+def test_desktop_file_icon(tmp_path):
+    set_enabled(True, tmp_path, EXEC)
+    assert "Icon=mswitcher\n" in _file(tmp_path).read_text(encoding="utf-8")

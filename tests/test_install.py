@@ -76,7 +76,7 @@ def test_tray_desktop_matches_app():
     assert lines[0] == "[Desktop Entry]"
     assert f"Exec={EXEC_LINE}" in lines
     assert "Exec=/usr/bin/python3 -I /usr/local/lib/switcher/switcher_tray.py" in lines
-    assert "Icon=input-keyboard" in lines
+    assert "Icon=mswitcher" in lines
     assert "Name=MSwitcher" in lines
     assert "Type=Application" in lines
     assert "X-KDE-autostart-after=panel" in lines
@@ -123,6 +123,7 @@ def test_make_install_dry_run():
     assert "switcher/ui/app.py" in modules and "switcher/ui/linux/dbus_control.py" in modules
     for module in modules:
         assert f"{LIB}/{module}" in joined, module
+    assert f"{LIB}/switcher/ui/assets/mswitcher.svg" in joined
     pacman = [l for l in lines if l.startswith("pacman -S")]
     assert len(pacman) == 1 and "python-pyqt6" in pacman[0].split()
     conf = [l for l in lines if l.endswith("/etc/switcher/inputd.conf")]
@@ -241,6 +242,39 @@ def test_install_restarts_running_tray():
     start = _function(text, "start_tray")
     assert "kill_tray" in start
     assert start.index("kill_tray") < start.index("setsid")
+
+
+def _run_icon_function(tmp_path: Path, *calls: str) -> list[int]:
+    """install_icon/remove_icon из user-setup.sh с DATA_HOME во временном каталоге."""
+    text = (INSTALL / "user-setup.sh").read_text()
+    bodies = "".join(re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", text, re.S | re.M).group(0)
+                     for name in ("install_icon", "remove_icon"))
+    codes = []
+    for call in calls:
+        script = (f'set -euo pipefail\nREPO="{INSTALL.parent}"\nDATA_HOME="{tmp_path}"\n'
+                  + re.search(r"^ICON_SRC=.*\n", text, re.M).group(0)
+                  + re.search(r"^ICON_DST=.*\n", text, re.M).group(0)
+                  + f"{bodies}{call}\n")
+        codes.append(subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                                    timeout=5, env={"PATH": "/usr/bin:/bin"}).returncode)
+    return codes
+
+
+def test_user_setup_installs_and_removes_icon(tmp_path):
+    source = INSTALL.parent / "switcher/ui/assets/mswitcher.svg"
+    target = tmp_path / "icons/hicolor/scalable/apps/mswitcher.svg"
+    assert _run_icon_function(tmp_path, "install_icon") == [0]
+    assert target.read_bytes() == source.read_bytes()
+    assert _run_icon_function(tmp_path, "remove_icon", "remove_icon") == [0, 0]
+    assert not target.exists()
+
+
+def test_user_setup_icon_order():
+    text = (INSTALL / "user-setup.sh").read_text()
+    install = _function(text, "install_all")
+    assert install.index("install_icon") < install.index("start_tray")
+    uninstall = _function(text, "uninstall_all")
+    assert uninstall.index("stop_tray") < uninstall.index("remove_icon")
 
 
 def _kxkb():

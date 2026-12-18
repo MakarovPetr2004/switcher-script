@@ -22,6 +22,9 @@ TRAY_SCRIPT="/usr/local/lib/switcher/switcher_tray.py"
 # less/редактор с тем же путём. Точки экранированы для регулярки pgrep.
 TRAY_PATTERN="^${TRAY_PYTHON//./\\.} -I ${TRAY_SCRIPT//./\\.}\$"
 AUTOSTART="$CONFIG_HOME/autostart"
+# Иконка приложения: один источник в пакете, в теме пользователя — имя mswitcher (Icon= в .desktop).
+ICON_SRC="$REPO/switcher/ui/assets/mswitcher.svg"
+ICON_DST="$DATA_HOME/icons/hicolor/scalable/apps/mswitcher.svg"
 
 CONVERT_DESKTOP="net.local.switcher-convert.desktop"
 TOGGLE_DESKTOP="net.local.switcher-toggle.desktop"
@@ -153,6 +156,14 @@ start_tray() {
     setsid -f "$TRAY_PYTHON" -I "$TRAY_SCRIPT" </dev/null >/dev/null 2>&1
 }
 
+install_icon() {
+    install -D -m 644 "$ICON_SRC" "$ICON_DST"
+}
+
+remove_icon() {
+    rm -f -- "$ICON_DST"
+}
+
 stop_tray() {
     rm -f -- "$AUTOSTART/$TRAY_DESKTOP"
     kill_tray || echo "Трей не завершился за 2 с — завершится при выходе из сессии." >&2
@@ -163,6 +174,7 @@ install_all() {
     backup_pause
     remove_pause
     edit_caps_option remove
+    install_icon
     start_tray
 
     echo "Готово: скрипт KWin $SCRIPT_ID включён, трей MSwitcher в автозапуске и (пере)запущен."
@@ -171,6 +183,7 @@ install_all() {
 
 uninstall_all() {
     stop_tray
+    remove_icon
     edit_caps_option add
     remove_kwin_script
     # Остатки старой установки, если install_all не запускался; Pause не восстанавливаем.

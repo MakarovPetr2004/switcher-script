@@ -11,8 +11,8 @@ DEPS := python-evdev python-dbus-fast python-pyqt6 hunspell-ru hunspell-en_us
 # Пользователь, от имени которого inputd запускает демон сессии: тот, кто вызвал sudo.
 USER_NAME ?= $(SUDO_USER)
 
-# Только исходники пакета: без __pycache__ и .pyc; тесты лежат вне switcher/.
-PKG_FILES := $(shell cd $(SRC) && find switcher -type f -name '*.py' -not -path '*/__pycache__/*' | LC_ALL=C sort)
+# Исходники пакета и его SVG (иконка): без __pycache__ и .pyc; тесты лежат вне switcher/.
+PKG_FILES := $(shell cd $(SRC) && find switcher -type f \( -name '*.py' -o -name '*.svg' \) -not -path '*/__pycache__/*' | LC_ALL=C sort)
 PKG_DIRS := $(sort $(patsubst %/,%,$(dir $(PKG_FILES))))
 TOP_FILES := convert_layout.py install/switcher_inputd.py install/switcher_daemon.py install/switcher_tray.py
 
