@@ -13,6 +13,8 @@ import pytest
 INSTALL = Path(__file__).resolve().parent.parent / "install"
 LIB = "/usr/local/lib/switcher"
 
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="установка и D-Bus есть только на Linux")
+
 
 # --- точки входа ---
 

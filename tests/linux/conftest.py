@@ -1,7 +1,11 @@
 import shutil
 import subprocess
+import sys
 
 import pytest
+
+# вне Linux эти тесты не собираются: test_hunspell.py падает уже при импорте
+collect_ignore_glob = [] if sys.platform == "linux" else ["test_*.py"]
 
 
 @pytest.fixture

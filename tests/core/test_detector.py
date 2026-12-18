@@ -165,13 +165,18 @@ def test_empty():
     assert decide([], D, set()) is None
 
 
-def test_real_dictionaries():
+def real_dictionaries():
+    """Настоящие словари платформы или skip. Сейчас — hunspell (Linux); macOS добавит Task 7."""
     try:
         from switcher.linux.hunspell import load_dictionaries
 
-        real = load_dictionaries()
-    except (FileNotFoundError, OSError, RuntimeError):
+        return load_dictionaries()
+    except (ImportError, FileNotFoundError, OSError, RuntimeError):
         pytest.skip("словари hunspell не установлены")
+
+
+def test_real_dictionaries():
+    real = real_dictionaries()
     assert decide(W("ghbdtn", "us"), real, set()) == Fix(0, "ru")
     assert decide(W("Авто", "ru") + W("bcghfdktybt", "us"), real, set()) == Fix(4, "ru")
     assert decide(W("Авто", "ru") + W("vfnbpfwbz", "us"), real, set()) == Fix(4, "ru")
@@ -184,10 +189,5 @@ def test_mixed_tail_shorter_than_three_letters():
 
 
 def test_real_dictionaries_mixed_negative():
-    try:
-        from switcher.linux.hunspell import load_dictionaries
-
-        real = load_dictionaries()
-    except (FileNotFoundError, OSError, RuntimeError):
-        pytest.skip("словари hunspell не установлены")
+    real = real_dictionaries()
     assert decide(W("Авто", "ru") + W("bus", "us"), real, set()) is None

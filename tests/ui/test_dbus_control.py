@@ -1,6 +1,9 @@
+import sys
 import time
 
 import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="установка и D-Bus есть только на Linux")
 
 pytest.importorskip("PyQt6")
 

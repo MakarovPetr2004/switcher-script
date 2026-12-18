@@ -7,7 +7,11 @@ authors = [
 ]
 requires-python = "^3.12"
 dependencies = [
-    "dbus-fast (>=5.2.0,<6.0.0)"
+    "dbus-fast (>=5.2.0,<6.0.0) ; sys_platform == 'linux'",
+    "pyobjc-framework-Cocoa (>=13.1,<14) ; sys_platform == 'darwin'",
+    "pyobjc-framework-Quartz (>=13.1,<14) ; sys_platform == 'darwin'",
+    "pyobjc-framework-ApplicationServices (>=13.1,<14) ; sys_platform == 'darwin'",
+    "pyobjc-framework-ServiceManagement (>=13.1,<14) ; sys_platform == 'darwin'",
 ]
 
 [tool.poetry]
@@ -16,7 +20,8 @@ package-mode = false
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.0"
-evdev = "^2.0.0"
+evdev = {version = "^2.0.0", markers = "sys_platform == 'linux'"}
+pyinstaller = {version = "^6.22", python = ">=3.12,<3.16", markers = "sys_platform == 'darwin'"}
 pyqt6 = "^6.12.1"
 
 [build-system]
