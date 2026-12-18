@@ -6,7 +6,6 @@
 
 import argparse
 import asyncio
-import ctypes
 import logging
 import os
 import sys
@@ -19,20 +18,12 @@ from switcher.core.engine import Engine
 from switcher.core.events import Click, FocusChanged, Key, LayoutChanged
 from switcher.core.rules import AppRules
 from switcher.core.store import ExceptionStore, StateStore
+from switcher.linux.hardening import disable_core_dumps
 from switcher.linux.wire import decode
 
 log = logging.getLogger("switcher")
 
-PR_SET_DUMPABLE = 4
 _MAX_LINE = 64  # строка протокола короче; длиннее — мусор, отбрасываем
-
-
-def disable_core_dumps(libc=None) -> None:
-    """prctl(PR_SET_DUMPABLE, 0): без core dump и без ptrace от процессов пользователя."""
-    if libc is None:
-        libc = ctypes.CDLL(None, use_errno=True)
-    if libc.prctl(PR_SET_DUMPABLE, 0) != 0:
-        raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE, 0) не удался")
 
 
 def paths(home: Path) -> tuple[Path, Path, Path]:

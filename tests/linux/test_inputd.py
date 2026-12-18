@@ -500,3 +500,33 @@ def test_wait_exit_real_process():
         assert proc.returncode == 0
 
     asyncio.run(scenario())
+
+
+def test_main_disables_core_dumps_first(monkeypatch, tmp_path):
+    order = []
+    monkeypatch.setattr(inputd.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(inputd, "disable_core_dumps", lambda: order.append("dumps"))
+
+    def ptrace(*args):
+        order.append("ptrace")
+        raise SystemExit(1)
+
+    monkeypatch.setattr(inputd, "check_ptrace_scope", ptrace)
+    with pytest.raises(SystemExit):
+        inputd.main()
+    assert order == ["dumps", "ptrace"]
+
+
+def test_main_without_root_does_not_touch_prctl(monkeypatch):
+    monkeypatch.setattr(inputd.os, "geteuid", lambda: 1000)
+    called = []
+    monkeypatch.setattr(inputd, "disable_core_dumps", lambda: called.append(1))
+    with pytest.raises(SystemExit):
+        inputd.main()
+    assert called == []
+
+
+def test_disable_core_dumps_shared_with_daemon():
+    from switcher.linux import daemon, hardening
+    assert inputd.disable_core_dumps is hardening.disable_core_dumps
+    assert daemon.disable_core_dumps is hardening.disable_core_dumps

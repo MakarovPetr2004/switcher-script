@@ -23,6 +23,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import Literal
 
+from switcher.linux.hardening import disable_core_dumps
 from switcher.linux.wire import encode_click, encode_key
 
 log = logging.getLogger("switcher-inputd")
@@ -332,6 +333,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="switcher-inputd: %(levelname)s %(message)s")
     if os.geteuid() != 0:
         sys.exit("switcher-inputd: запускается только от root")
+    disable_core_dumps()  # нажатия в памяти: без core dump на диск
     check_ptrace_scope()
     user = load_user()
     try:
