@@ -106,6 +106,13 @@ class FakeService:
         self.proc = None
 
 
+@pytest.fixture(autouse=True)
+def _no_xdg_config_home(monkeypatch):
+    """Файл автозапуска учитывает XDG_CONFIG_HOME: без этого тест с home=tmp_path
+    записал бы в настоящий каталог автозапуска пользователя."""
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+
 @pytest.fixture
 def bus_address():
     if not BUS_ADDRESS:

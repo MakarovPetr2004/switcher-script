@@ -1,5 +1,7 @@
+import os
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -242,8 +244,9 @@ def test_add_program_from_picker_and_reload(qapp, tmp_path, monkeypatch):
 
 def test_program_edit_error_is_shown_without_reload(qapp, tmp_path, monkeypatch, errors):
     control = FakeControl()
-    (tmp_path / "apps.toml").write_text("version = 1\n", encoding="utf-8")  # не записать без потерь
     window, _, _ = _exceptions_window(tmp_path, control)
+    # файл испорчен после открытия окна: список ещё виден, записать без потерь нельзя
+    (tmp_path / "apps.toml").write_text("version = 1\n", encoding="utf-8")
     monkeypatch.setattr(window, "_pick_program", lambda: ("foot", False))
     window.programs_plus.click()
     _select(window.programs_list, "steam (по умолчанию)")
@@ -383,11 +386,86 @@ def test_exceptions_window_shows_with_non_utf8_words_file(qapp, tmp_path):
         window.close()
 
 
+def test_exceptions_window_shows_error_for_unserializable_apps(qapp, tmp_path):
+    """Демон применяет my.game = off; окно не подменяет список встроенными молча (M1)."""
+    (tmp_path / "apps.toml").write_text('version = 1\n[apps]\n"my.game" = "off"\n',
+                                        encoding="utf-8")
+    window, _, _ = _exceptions_window(tmp_path)
+    assert not window.error_label.isHidden()
+    assert "Не удалось прочитать программы" in window.error_label.text()
+    assert _texts(window.programs_list) == []
+
+
+def test_pick_program_with_unreadable_apps_gets_empty_exclusions(qapp, tmp_path, monkeypatch):
+    window, _, _ = _exceptions_window(tmp_path)
+    (tmp_path / "apps.toml").write_text("[apps\nне toml", encoding="utf-8")
+    seen = []
+
+    class Picker:
+        DialogCode = AppPicker.DialogCode
+
+        def __init__(self, control, apps, excluded, parent):
+            seen.append(excluded)
+
+        def exec(self):
+            return AppPicker.DialogCode.Rejected
+
+    monkeypatch.setattr("switcher.ui.exceptions_window.AppPicker", Picker)
+    assert window._pick_program() is None
+    assert seen == [[]]
+
+
 def test_exceptions_window_error_label_hidden_when_files_ok(qapp, tmp_path):
     window, _, _ = _exceptions_window(tmp_path)
     assert window.error_label.isHidden()
 
 
-def test_excepthook_keeps_unexpected_slot_errors_out_of_qfatal(capsys):
-    tray_app._log_exception(RuntimeError, RuntimeError("boom"), None)
-    assert "RuntimeError: boom" in capsys.readouterr().err
+def test_excepthook_logs_type_and_stack_without_message(capsys):
+    """Как guarded() демона: сообщение исключения может содержать нажатую клавишу (M5)."""
+    secret = "".join(["клавиша-", "42"])  # не литералом: строка raise попадает в стек
+    try:
+        raise KeyError(secret)
+    except KeyError as exc:
+        tray_app._log_exception(type(exc), exc, exc.__traceback__)
+    err = capsys.readouterr().err
+    assert "KeyError" in err
+    assert "test_windows.py" in err  # стек есть
+    assert secret not in err
+
+
+class _Stop(Exception):
+    pass
+
+
+class _NoApp:
+    """Вместо QApplication: main() останавливается сразу после lock и хука."""
+
+    @staticmethod
+    def instance():
+        raise _Stop
+
+
+def test_main_installs_excepthook(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)  # вернуть после теста
+    monkeypatch.setattr(tray_app, "QApplication", _NoApp)
+    with pytest.raises(_Stop):
+        tray_app.main()
+    assert sys.excepthook is tray_app._log_exception
+
+
+def test_lock_fallback_is_per_user(monkeypatch):
+    """Без XDG_RUNTIME_DIR общий /tmp: lock чужого пользователя не должен мешать (M9)."""
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    path = tray_app._lock_path()
+    assert path.parent == Path(tempfile.gettempdir())
+    assert path.name == f"switcher-tray-{os.getuid()}.lock"
+
+
+def test_lock_error_other_than_busy_exits_1(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "missing"))
+    created = []
+    monkeypatch.setattr(tray_app, "Tray", lambda *a, **kw: created.append(a))
+    assert tray_app.main() == 1
+    assert created == []
+    assert str(tmp_path / "missing") in capsys.readouterr().err

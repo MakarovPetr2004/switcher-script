@@ -1,4 +1,8 @@
-"""Автозапуск трея: ~/.config/autostart/<id>.desktop есть — включён."""
+"""Автозапуск трея: $XDG_CONFIG_HOME/autostart/<id>.desktop есть — включён.
+
+Тот же файл кладёт install/user-setup.sh (install/net.local.switcher-tray.desktop):
+каталог и содержимое должны совпадать.
+"""
 
 import configparser
 import os
@@ -11,7 +15,11 @@ _SECTION = "Desktop Entry"
 
 
 def _path(home: Path) -> Path:
-    return home / ".config/autostart" / f"{AUTOSTART_ID}.desktop"
+    """Как ${XDG_CONFIG_HOME:-$HOME/.config} в user-setup.sh; относительный путь
+    по спецификации XDG недействителен — тогда home/.config."""
+    config = os.environ.get("XDG_CONFIG_HOME", "")
+    base = Path(config) if os.path.isabs(config) else home / ".config"
+    return base / "autostart" / f"{AUTOSTART_ID}.desktop"
 
 
 def is_enabled(home: Path) -> bool:
@@ -40,6 +48,7 @@ def set_enabled(enabled: bool, home: Path, exec_line: str) -> None:
         f"Exec={exec_line}\n"
         "Icon=input-keyboard\n"
         "Terminal=false\n"
+        "X-KDE-autostart-after=panel\n"
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{AUTOSTART_ID}-")

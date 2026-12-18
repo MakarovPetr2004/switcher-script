@@ -173,7 +173,20 @@ def test_unserializable_file_raises_and_is_untouched(tmp_path: Path, content: st
     assert path.read_text(encoding="utf-8") == content
 
 
-def test_list_with_broken_file_shows_builtins(tmp_path: Path):
+@pytest.mark.parametrize(
+    "content",
+    ["[apps\nне toml", 'version = 1\n[apps]\n"my.game" = "off"\n'],
+)
+def test_list_raises_on_unreadable_file(tmp_path: Path, content: str):
+    """Окно не подменяет файл встроенными молча: ошибку показывает окно (M1)."""
     path = tmp_path / "apps.toml"
-    path.write_text("[apps\nне toml", encoding="utf-8")
-    assert ExcludedProgram("steam", Mode.OFF, True) in ProgramExceptions(path).list()
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError):
+        ProgramExceptions(path).list()
+
+
+def test_list_raises_on_os_error(tmp_path: Path):
+    path = tmp_path / "apps.toml"
+    path.mkdir()  # IsADirectoryError
+    with pytest.raises(OSError):
+        ProgramExceptions(path).list()

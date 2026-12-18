@@ -26,21 +26,32 @@ LOCK_NAME = "switcher-tray.lock"
 
 
 def _lock_path() -> Path:
-    return Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / LOCK_NAME
+    """XDG_RUNTIME_DIR — свой у пользователя; общий /tmp — имя с uid, чтобы lock
+    другого пользователя не мешал запуску."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime:
+        return Path(runtime) / LOCK_NAME
+    return Path(tempfile.gettempdir()) / f"switcher-tray-{os.getuid()}.lock"
 
 
 def _log_exception(exc_type, exc, tb) -> None:
     """sys.excepthook: необработанное исключение в слоте — в stderr. С хуком по умолчанию
-    PyQt6 вызывает qFatal и роняет трей."""
-    traceback.print_exception(exc_type, exc, tb, file=sys.stderr)
+    PyQt6 вызывает qFatal и роняет трей. Как guarded() демона — только тип и стек:
+    сообщение исключения может содержать нажатую клавишу."""
+    print(f"необработанная ошибка: {exc_type.__name__}\n{''.join(traceback.format_tb(tb))}",
+          file=sys.stderr, end="")
 
 
 def main() -> int:
-    """Второй экземпляр выходит с кодом 0, ничего не создав."""
-    lock = QLockFile(str(_lock_path()))
+    """Второй экземпляр выходит с кодом 0, ничего не создав; lock не создать — код 1."""
+    path = _lock_path()
+    lock = QLockFile(str(path))
     lock.setStaleLockTime(0)  # lock держится всю жизнь трея; брошенный — по мёртвому PID
     if not lock.tryLock(0):
-        return 0
+        if lock.error() == QLockFile.LockError.LockFailedError:
+            return 0  # уже запущен
+        print(f"switcher-tray: не удалось создать {path}: {lock.error().name}", file=sys.stderr)
+        return 1
     sys.excepthook = _log_exception
     try:
         app = QApplication.instance() or QApplication(sys.argv)

@@ -118,7 +118,10 @@ class ExceptionsWindow(QWidget):
     # --- программы ---
 
     def _pick_program(self) -> tuple[str, bool] | None:
-        excluded = [program.app_class for program in self._programs.list()]
+        try:
+            excluded = [program.app_class for program in self._programs.list()]
+        except (ValueError, OSError):  # ошибку уже показывает error_label
+            excluded = []
         picker = AppPicker(self._control, self._apps, excluded, self)
         if picker.exec() != AppPicker.DialogCode.Accepted:
             return None

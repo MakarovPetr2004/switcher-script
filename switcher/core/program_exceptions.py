@@ -104,11 +104,9 @@ class ProgramExceptions:
 
     def list(self) -> list[ExcludedProgram]:
         """Итог: встроенные + пользовательские, кроме режима auto; по классу.
-        Файл, который не прочитать, — как у демона: только встроенные."""
-        try:
-            entries = _read(self._path)
-        except (ValueError, OSError):
-            entries = {name: {} for name in _SECTIONS}
+        Файл, который не прочитать строго, — ValueError/OSError: демон мог прочитать его
+        иначе, и тихая подмена встроенными показала бы не тот список, что он применяет."""
+        entries = _read(self._path)
         result = []
         for name, defaults, suffix in (
             ("apps", DEFAULT_APPS, ""),

@@ -1,4 +1,9 @@
+import configparser
+from pathlib import Path
+
 from switcher.ui.autostart import AUTOSTART_ID, is_enabled, set_enabled
+
+INSTALLED = Path(__file__).resolve().parents[2] / "install" / f"{AUTOSTART_ID}.desktop"
 
 EXEC = "/usr/bin/python3 -I /usr/local/lib/switcher/switcher_tray.py"
 
@@ -36,3 +41,37 @@ def test_hidden_entry_is_disabled(tmp_path):
     assert not is_enabled(tmp_path)
     set_enabled(True, tmp_path, EXEC)
     assert is_enabled(tmp_path)
+
+
+def _keys(text):
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.optionxform = str
+    parser.read_string(text)
+    return {section: dict(parser[section]) for section in parser.sections()}
+
+
+def test_written_file_matches_installed_one(tmp_path):
+    """Трей и user-setup.sh пишут один и тот же файл автозапуска (M2)."""
+    set_enabled(True, tmp_path, EXEC)
+    assert _keys(_file(tmp_path).read_text(encoding="utf-8")) == _keys(
+        INSTALLED.read_text(encoding="utf-8"))
+
+
+def test_xdg_config_home_is_respected(tmp_path, monkeypatch):
+    config = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    set_enabled(True, tmp_path, EXEC)
+    assert (config / "autostart" / f"{AUTOSTART_ID}.desktop").is_file()
+    assert not _file(tmp_path).exists()
+    assert is_enabled(tmp_path)
+    set_enabled(False, tmp_path, EXEC)
+    assert not (config / "autostart" / f"{AUTOSTART_ID}.desktop").exists()
+
+
+def test_relative_xdg_config_home_is_ignored(tmp_path, monkeypatch):
+    """По XDG относительный путь недействителен и игнорируется: не писать относительно cwd."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", "rel")
+    set_enabled(True, tmp_path, EXEC)
+    assert _file(tmp_path).is_file()
+    assert not (tmp_path / "rel").exists()
