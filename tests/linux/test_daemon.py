@@ -140,6 +140,8 @@ def test_serve_end_to_end_on_private_bus(bus_address, monkeypatch, tmp_path):
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", bus_address)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(kde, "KdeLayouts", FakeLayouts)
+    reloads = []
+    monkeypatch.setattr(kde, "reload_kwin_script", lambda: reloads.append(1))
     monkeypatch.setattr(emitter, "YdotooldEmitter", FakeEmitter)
     monkeypatch.setattr(selection, "ClipboardSelection", lambda emitter: None)
     monkeypatch.setattr(hunspell, "load_dictionaries",
@@ -176,7 +178,55 @@ def test_serve_end_to_end_on_private_bus(bus_address, monkeypatch, tmp_path):
     os.close(r)
     assert typed == [(["ArrowLeft"], 6, "ArrowRight")]  # пробел не стирается
     assert toggled is False
+    assert reloads == [1]  # скрипт перезагружен после экспорта сервиса
     assert (tmp_path / ".local/share/switcher/state.json").exists()
+
+
+def test_serve_survives_kwin_reload_failure(bus_address, monkeypatch, tmp_path, caplog):
+    import asyncio
+
+    from switcher.linux import emitter, hunspell, kde, selection
+
+    class FakeLayouts:
+        def current(self):
+            return "us"
+
+        def set(self, code):
+            pass
+
+        def on_layout_changed(self, index):
+            return None
+
+        def on_layout_list_changed(self):
+            pass
+
+    def boom():
+        raise OSError("нет KWin")
+
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", bus_address)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(kde, "KdeLayouts", FakeLayouts)
+    monkeypatch.setattr(kde, "reload_kwin_script", boom)
+    monkeypatch.setattr(emitter, "YdotooldEmitter", lambda: None)
+    monkeypatch.setattr(selection, "ClipboardSelection", lambda emitter: None)
+    monkeypatch.setattr(hunspell, "load_dictionaries", lambda: {})
+    r, w = os.pipe()
+    os.close(w)  # EOF сразу: демон стартует и выходит
+    with caplog.at_level(logging.WARNING, logger="switcher"):
+        asyncio.run(asyncio.wait_for(daemon.serve(r), 5))
+    os.close(r)
+    assert "OSError" in caplog.text
+
+
+def test_reload_kwin_script_unloads_then_starts():
+    from switcher.linux import kde
+
+    calls = []
+    kde.reload_kwin_script(run=lambda cmd, **kw: calls.append((cmd, kw)))
+    assert calls[0][0][-3] == "unloadScript"
+    assert calls[0][0][-1] == "switcher-activewindow"
+    assert calls[1][0][-1] == "start"
+    assert all(kw["timeout"] == 2 for _, kw in calls)
 
 
 def test_parse_args_fd():

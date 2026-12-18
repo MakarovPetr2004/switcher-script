@@ -32,6 +32,22 @@ _KEYBOARD_XML = f"""<node>
   </interface>
 </node>"""
 
+KWIN_SCRIPT = "switcher-activewindow"
+_KWIN_ARGS = ["org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting"]
+_KWIN_TIMEOUT = 2
+
+
+def reload_kwin_script(run=subprocess.run) -> None:
+    """Просит KWin перезагрузить скрипт активного окна: при загрузке он сразу присылает окно.
+
+    Скрипт может быть не загружен — unloadScript тогда вернёт false, это не ошибка.
+    Исключения (KWin недоступен, таймаут) — на вызывающем.
+    """
+    for call in (["unloadScript", "s", KWIN_SCRIPT], ["start"]):
+        run(["busctl", "--user", "call", *_KWIN_ARGS, *call],
+            capture_output=True, text=True, check=True, timeout=_KWIN_TIMEOUT)
+
+
 # Эхо своего setLayout приходит за миллисекунды; не пришедшее за это время уже не ждём,
 # иначе оно проглотило бы следующую смену раскладки человеком.
 ECHO_TIMEOUT = 0.3

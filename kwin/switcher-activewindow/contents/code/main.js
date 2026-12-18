@@ -8,7 +8,7 @@ function report() {
              "ActiveWindow", w ? String(w.resourceClass) : "", w ? !!w.fullScreen : false);
 }
 
-workspace.windowActivated.connect(w => {
+function watch(w) {
     if (watched) {
         try {
             watched.fullScreenChanged.disconnect(report);
@@ -21,4 +21,8 @@ workspace.windowActivated.connect(w => {
         w.fullScreenChanged.connect(report);
     }
     report();
-});
+}
+
+workspace.windowActivated.connect(watch);
+// Сразу при загрузке: демон узнаёт текущее окно, не дожидаясь смены окна.
+watch(workspace.activeWindow);

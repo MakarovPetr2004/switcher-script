@@ -94,7 +94,13 @@ async def serve(fd: int) -> None:
 
     from switcher.linux.emitter import YdotooldEmitter
     from switcher.linux.hunspell import load_dictionaries
-    from switcher.linux.kde import KdeLayouts, SwitcherService, export_service, watch_layouts
+    from switcher.linux.kde import (
+        KdeLayouts,
+        SwitcherService,
+        export_service,
+        reload_kwin_script,
+        watch_layouts,
+    )
     from switcher.linux.selection import ClipboardSelection
 
     apps, exceptions, state = paths(Path.home())
@@ -118,6 +124,11 @@ async def serve(fd: int) -> None:
     bus = await MessageBus().connect()
     await export_service(bus, SwitcherService(on_focus=on_focus, on_toggle=engine.toggle_auto))
     await watch_layouts(bus, layouts, handle)
+    try:
+        reload_kwin_script()  # скрипт при загрузке сразу пришлёт текущее окно
+    except Exception as exc:
+        # без KWin режим остаётся manual до первой смены окна
+        log.warning("не удалось перезагрузить KWin-скрипт: %s", type(exc).__name__)
 
     loop = asyncio.get_running_loop()
     done = loop.create_future()

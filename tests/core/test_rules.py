@@ -74,3 +74,9 @@ def test_explicit_rule_beats_fullscreen(tmp_path: Path):
 def test_no_window_is_unknown_mode(tmp_path: Path):
     # экран блокировки / нет активного окна: KWin-скрипт шлёт пустой класс
     assert AppRules.load(tmp_path / "нет.toml").mode_for("") is Mode.MANUAL
+
+
+def test_real_window_classes_are_auto(tmp_path: Path):
+    rules = AppRules.load(tmp_path / "нет.toml")
+    assert rules.mode_for("TelegramDesktop") is Mode.AUTO
+    assert rules.mode_for("com.anthropic.Claude") is Mode.AUTO

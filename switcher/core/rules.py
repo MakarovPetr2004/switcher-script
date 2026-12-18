@@ -17,10 +17,12 @@ class Mode(Enum):
 # Ключи в нижнем регистре: сравнение идёт без учёта регистра.
 DEFAULT_APPS: dict[str, Mode] = {
     "org.telegram.desktop": Mode.AUTO,
+    "telegramdesktop": Mode.AUTO,
     "google-chrome": Mode.AUTO,
     "zen": Mode.AUTO,
     "obsidian": Mode.AUTO,
     "claude": Mode.AUTO,
+    "com.anthropic.claude": Mode.AUTO,
     "onlyoffice desktop editors": Mode.AUTO,
     "org.kde.kate": Mode.AUTO,
     "jetbrains-pycharm": Mode.MANUAL,
