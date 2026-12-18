@@ -17,6 +17,13 @@ class TapDetector:
         self._follows_tap = False  # текущее нажатие началось вскоре после тапа
         self._last_tap_up: float | None = None
 
+    def reset(self) -> None:
+        """Забыть незавершённый тап, ожидание второго тапа и зажатые клавиши (смена окна)."""
+        self._held.clear()
+        self._candidate = False
+        self._follows_tap = False
+        self._last_tap_up = None
+
     def feed(self, ev: Key | Click) -> Literal["single", "double"] | None:
         if isinstance(ev, Click):
             self._candidate = False

@@ -107,3 +107,30 @@ def test_backspace_on_empty_everything():
     tr = WordTracker()
     assert tr.feed_key("Backspace", False, "us") is None
     assert tr.current == []
+
+
+def test_relayout_current_word():
+    tr = WordTracker()
+    feed_all(tr, GHBDTN)
+    tr.relayout(["ru"] * 6)
+    assert [k.layout for k in tr.current] == ["ru"] * 6
+    assert [k.stroke.code for k in tr.current] == GHBDTN
+
+
+def test_relayout_last_word_when_current_empty():
+    tr = WordTracker()
+    feed_all(tr, GHBDTN)
+    tr.feed_key("Space", False, "us")
+    tr.relayout(["us", "us", "ru", "ru", "ru", "ru"])
+    assert [k.layout for k in tr.last_word] == ["us", "us", "ru", "ru", "ru", "ru"]
+    tr.feed_key("Backspace", False, "ru")  # стёрт пробел: слово снова текущее, раскладки те же
+    assert [k.layout for k in tr.current] == ["us", "us", "ru", "ru", "ru", "ru"]
+
+
+def test_relayout_length_mismatch():
+    import pytest
+
+    tr = WordTracker()
+    feed_all(tr, GHBDTN)
+    with pytest.raises(ValueError):
+        tr.relayout(["ru"])

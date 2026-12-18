@@ -1,0 +1,362 @@
+import pytest
+
+from switcher.core.engine import Engine
+from switcher.core.events import Act, Click, FocusChanged, Key, LayoutChanged
+from switcher.core.keymap import Stroke
+from switcher.core.rules import DEFAULT_APPS, DEFAULT_PREFIXES, AppRules
+from switcher.core.store import ExceptionStore, StateStore
+
+GHBDTN = ["KeyG", "KeyH", "KeyB", "KeyD", "KeyT", "KeyN"]
+# «Авто» в ru: Shift+F, D, N, J
+AVTO = [("KeyF", True), ("KeyD", False), ("KeyN", False), ("KeyJ", False)]
+# «исправление» набрано в us
+BCGHFDKTYBT = [f"Key{c.upper()}" for c in "bcghfdktybt"]
+SPACE = Stroke("Space", False)
+
+
+def strokes(codes, shift=False):
+    return tuple(Stroke(c, shift) for c in codes)
+
+
+class FakeDict:
+    def __init__(self, *words):
+        self._words = set(words)
+
+    def check(self, word):
+        return word in self._words or word.lower() in self._words
+
+
+DICTS = {
+    "us": FakeDict("hello", "world"),
+    "ru": FakeDict("привет", "исправление"),
+}
+
+
+class Recorder:
+    """Все порты пишут вызовы в один список, чтобы видеть порядок."""
+
+    def __init__(self, layout="us", selection=None):
+        self.calls = []
+        self.layout = layout
+        self.selection_result = selection
+        self.selection_calls = 0
+
+    # Emitter
+    def backspace(self, n):
+        self.calls.append(("backspace", n))
+
+    def type_strokes(self, strokes):
+        self.calls.append(("type", tuple(strokes)))
+
+    # Layouts
+    def current(self):
+        return self.layout
+
+    def set(self, code):
+        self.layout = code
+        self.calls.append(("set", code))
+
+    # Selection
+    def convert_if_selected(self):
+        self.selection_calls += 1
+        return self.selection_result
+
+
+class Harness:
+    def __init__(self, tmp_path, app="org.telegram.desktop", layout="us", selection=None):
+        self.port = Recorder(layout, selection)
+        self.exceptions = ExceptionStore(tmp_path / "exceptions.txt")
+        self.state = StateStore(tmp_path / "state.json")
+        self.engine = Engine(
+            emitter=self.port,
+            layouts=self.port,
+            selection=self.port,
+            dicts=DICTS,
+            rules=AppRules(dict(DEFAULT_APPS), dict(DEFAULT_PREFIXES)),
+            exceptions=self.exceptions,
+            state=self.state,
+        )
+        self.t = 0.0
+        self.engine.handle(FocusChanged(app))
+
+    def _tick(self):
+        self.t += 1.0
+        return self.t
+
+    def press(self, code):
+        t = self._tick()
+        self.engine.handle(Key(code, Act.DOWN, t))
+        self.engine.handle(Key(code, Act.UP, t + 0.01))
+
+    def type(self, codes, shift=False):
+        if shift:
+            self.engine.handle(Key("ShiftLeft", Act.DOWN, self._tick()))
+        for c in codes:
+            self.press(c)
+        if shift:
+            self.engine.handle(Key("ShiftLeft", Act.UP, self._tick()))
+
+    def type_pairs(self, pairs):
+        for code, shift in pairs:
+            self.type([code], shift=shift)
+
+    def single_tap(self):
+        t = self._tick()
+        self.engine.handle(Key("ShiftLeft", Act.DOWN, t))
+        self.engine.handle(Key("ShiftLeft", Act.UP, t + 0.1))
+
+    def double_tap(self):
+        t = self._tick()
+        for dt in (0.0, 0.2):
+            self.engine.handle(Key("ShiftLeft", Act.DOWN, t + dt))
+            self.engine.handle(Key("ShiftLeft", Act.UP, t + dt + 0.05))
+
+    def layout_changed(self, layout):
+        self.port.layout = layout
+        self.engine.handle(LayoutChanged(layout))
+
+
+AUTOFIX = [("backspace", 7), ("set", "ru"), ("type", strokes(GHBDTN) + (SPACE,))]
+
+
+def test_autocorrect_on_space(tmp_path):
+    h = Harness(tmp_path)
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == AUTOFIX
+
+
+def test_autocorrect_keeps_shift(tmp_path):
+    h = Harness(tmp_path)
+    h.type(["KeyG"], shift=True)
+    h.type(GHBDTN[1:] + ["Space"])
+    expected = (Stroke("KeyG", True),) + strokes(GHBDTN[1:]) + (SPACE,)
+    assert h.port.calls == [("backspace", 7), ("set", "ru"), ("type", expected)]
+
+
+def test_no_autocorrect_in_manual_app(tmp_path):
+    h = Harness(tmp_path, app="jetbrains-pycharm")
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == []
+
+
+def test_no_autocorrect_when_disabled(tmp_path):
+    h = Harness(tmp_path)
+    assert h.engine.toggle_auto() is False
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == []
+    assert h.engine.toggle_auto() is True
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == AUTOFIX
+
+
+def test_enter_does_not_correct(tmp_path):
+    h = Harness(tmp_path)
+    h.type(GHBDTN + ["Enter"])
+    h.type(["Space"])
+    assert h.port.calls == []
+
+
+def test_ctrl_combo_resets_word(tmp_path):
+    h = Harness(tmp_path)
+    h.type(GHBDTN)
+    t = h._tick()
+    h.engine.handle(Key("ControlLeft", Act.DOWN, t))
+    h.engine.handle(Key("KeyA", Act.DOWN, t + 0.01))
+    h.engine.handle(Key("KeyA", Act.UP, t + 0.02))
+    h.engine.handle(Key("ControlLeft", Act.UP, t + 0.03))
+    h.type(["Space"])
+    assert h.port.calls == []
+
+
+def test_mixed_word_tail(tmp_path):
+    h = Harness(tmp_path, layout="ru")
+    h.type_pairs(AVTO)
+    h.layout_changed("us")  # Caps Lock посреди слова
+    h.type(BCGHFDKTYBT + ["Space"])
+    assert h.port.calls == [
+        ("backspace", 12),
+        ("set", "ru"),
+        ("type", strokes(BCGHFDKTYBT) + (SPACE,)),
+    ]
+
+
+def test_single_tap_switches_layout(tmp_path):
+    h = Harness(tmp_path)
+    h.single_tap()
+    assert h.port.calls == [("set", "ru")]
+    h.single_tap()
+    assert h.port.calls == [("set", "ru"), ("set", "us")]
+
+
+def test_double_tap_undoes_autocorrect_and_learns(tmp_path):
+    h = Harness(tmp_path)
+    h.type(GHBDTN + ["Space"])
+    h.double_tap()
+    assert h.port.calls[3:] == [
+        ("set", "us"),  # первый тап
+        ("set", "ru"),  # двойной вернул раскладку до первого тапа
+        ("backspace", 7),
+        ("set", "us"),
+        ("type", strokes(GHBDTN) + (SPACE,)),
+    ]
+    assert "ghbdtn" in h.exceptions
+    # повторный набор больше не исправляется
+    del h.port.calls[:]
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == []
+
+
+def test_double_tap_undo_mixed_word(tmp_path):
+    h = Harness(tmp_path, layout="ru")
+    h.type_pairs(AVTO)
+    h.layout_changed("us")
+    h.type(BCGHFDKTYBT + ["Space"])
+    h.double_tap()
+    assert h.port.calls[3:] == [
+        ("set", "us"),
+        ("set", "ru"),
+        ("backspace", 12),
+        ("set", "us"),
+        ("type", strokes(BCGHFDKTYBT) + (SPACE,)),
+    ]
+    assert "автоbcghfdktybt" in h.exceptions
+
+
+def test_key_after_autocorrect_blocks_undo(tmp_path):
+    h = Harness(tmp_path, selection=None)
+    h.type(GHBDTN + ["Space"])
+    h.type(["KeyA"])
+    h.double_tap()
+    assert ("backspace", 7) not in h.port.calls[3:]
+    assert "ghbdtn" not in h.exceptions
+
+
+def test_double_tap_selection(tmp_path):
+    h = Harness(tmp_path, selection="ru")
+    h.type(GHBDTN)
+    h.double_tap()
+    assert h.port.calls == [("set", "ru"), ("set", "us"), ("set", "ru")]
+    assert h.port.selection_calls == 1
+
+
+def test_double_tap_last_word_when_no_selection(tmp_path):
+    h = Harness(tmp_path, app="jetbrains-pycharm")
+    h.type(GHBDTN)
+    h.double_tap()
+    assert h.port.calls[2:] == [
+        ("backspace", 6),
+        ("set", "ru"),
+        ("type", strokes(GHBDTN)),
+    ]
+    assert h.port.selection_calls == 1
+    # слово в трекере теперь в ru: повторный двойной тап возвращает его в us
+    h.double_tap()
+    assert h.port.calls[-3:] == [
+        ("backspace", 6),
+        ("set", "us"),
+        ("type", strokes(GHBDTN)),
+    ]
+
+
+def test_double_tap_completed_last_word(tmp_path):
+    h = Harness(tmp_path, app="jetbrains-pycharm")
+    h.type(GHBDTN + ["Space"])
+    h.double_tap()
+    assert h.port.calls[2:] == [
+        ("backspace", 7),
+        ("set", "ru"),
+        ("type", strokes(GHBDTN) + (SPACE,)),
+    ]
+
+
+def test_terminal_double_tap_skips_selection(tmp_path):
+    h = Harness(tmp_path, app="org.kde.konsole", selection="ru")
+    h.type(GHBDTN)
+    h.double_tap()
+    assert h.port.selection_calls == 0
+    assert h.port.calls[2:] == [
+        ("backspace", 6),
+        ("set", "ru"),
+        ("type", strokes(GHBDTN)),
+    ]
+
+
+def test_off_mode_ignores_taps(tmp_path):
+    h = Harness(tmp_path, app="steam_app_1", selection="ru")
+    h.type(GHBDTN + ["Space"])
+    h.single_tap()
+    h.type(GHBDTN)
+    h.double_tap()
+    assert h.port.calls == []
+    assert h.port.selection_calls == 0
+
+
+def test_learning_by_retype(tmp_path):
+    h = Harness(tmp_path)
+    h.type(GHBDTN + ["Space"])
+    h.type(["Backspace"] * 7)
+    h.layout_changed("us")
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == AUTOFIX
+    assert "ghbdtn" in h.exceptions
+
+
+def test_partial_erase_does_not_learn(tmp_path):
+    h = Harness(tmp_path)
+    h.type(GHBDTN + ["Space"])
+    h.type(["Backspace"] * 6)  # пробел и 5 букв: слово стёрто не целиком
+    h.layout_changed("us")
+    h.type(GHBDTN[1:] + ["Space"])
+    assert "ghbdtn" not in h.exceptions
+
+
+def test_same_word_again_without_erase_is_corrected(tmp_path):
+    h = Harness(tmp_path)
+    h.type(GHBDTN + ["Space"])
+    h.layout_changed("us")
+    h.type(GHBDTN + ["Space"])  # новое слово рядом, а не перенабор стёртого
+    assert h.port.calls == AUTOFIX * 2
+    assert "ghbdtn" not in h.exceptions
+
+
+def test_retype_in_other_layout_does_not_learn(tmp_path):
+    h = Harness(tmp_path)
+    h.type(GHBDTN + ["Space"])
+    h.type(["Backspace"] * 7)
+    h.type(GHBDTN + ["Space"])  # раскладка осталась ru: набрано «привет»
+    assert h.port.calls == AUTOFIX
+    assert "ghbdtn" not in h.exceptions
+
+
+def test_click_clears_last_auto(tmp_path):
+    h = Harness(tmp_path)
+    h.type(GHBDTN + ["Space"])
+    h.engine.handle(Click(h._tick()))
+    h.double_tap()
+    assert h.port.calls[3:] == [("set", "us"), ("set", "ru")]
+    assert "ghbdtn" not in h.exceptions
+
+
+def test_focus_change_clears_last_auto(tmp_path):
+    h = Harness(tmp_path)
+    h.type(GHBDTN + ["Space"])
+    h.engine.handle(FocusChanged("org.telegram.desktop"))
+    h.double_tap()
+    assert h.port.calls[3:] == [("set", "us"), ("set", "ru")]
+    assert "ghbdtn" not in h.exceptions
+
+
+def test_layout_changed_does_not_reset_word(tmp_path):
+    h = Harness(tmp_path)
+    h.type(GHBDTN[:3])
+    h.layout_changed("ru")
+    h.layout_changed("us")
+    h.type(GHBDTN[3:] + ["Space"])
+    assert h.port.calls == AUTOFIX
+
+
+@pytest.mark.parametrize("mode_app", ["org.telegram.desktop", "jetbrains-pycharm"])
+def test_double_tap_with_nothing_does_only_layout(tmp_path, mode_app):
+    h = Harness(tmp_path, app=mode_app)
+    h.double_tap()
+    assert h.port.calls == [("set", "ru"), ("set", "us")]

@@ -48,7 +48,12 @@ def _as_typed(word: Sequence[TypedKey]) -> str:
     return "".join(render([k.stroke], k.layout) for k in word)
 
 
-def _skip_as_typed(text: str, exceptions: Container[str]) -> bool:
+def as_typed_core(word: Sequence[TypedKey]) -> str:
+    """Слово, как оно набрано, без краевой пунктуации и в нижнем регистре — ключ исключений."""
+    return _core(_as_typed(word)).lower()
+
+
+def _skip_as_typed(text: str) -> bool:
     """Слова, которые не исправляем, судя по тому, как они набраны."""
     if any(c.isdigit() for c in text):
         return True
@@ -57,8 +62,7 @@ def _skip_as_typed(text: str, exceptions: Container[str]) -> bool:
     letters = [c for c in text if c.isalpha()]
     if len(letters) >= 2 and all(c.isupper() for c in letters):
         return True
-    # exceptions хранит слова в нижнем регистре; сопоставление без учёта регистра
-    return _core(text).lower() in exceptions
+    return False
 
 
 def decide(
@@ -73,7 +77,8 @@ def decide(
     if not word:
         return None
     as_typed = _as_typed(word)
-    if _skip_as_typed(as_typed, exceptions):
+    # exceptions хранит слова в нижнем регистре; сопоставление без учёта регистра
+    if _skip_as_typed(as_typed) or as_typed_core(word) in exceptions:
         return None
 
     first = word[0].layout

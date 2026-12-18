@@ -1,7 +1,7 @@
 import pytest
 
 from convert_layout import RU_TO_EN
-from switcher.core.detector import Fix, TypedKey, decide, other
+from switcher.core.detector import Fix, TypedKey, as_typed_core, decide, other
 from switcher.core.keymap import PRINTABLE_CODES, Stroke, char
 
 
@@ -136,6 +136,16 @@ def test_exception():
 
 def test_exception_case_insensitive():
     assert decide(W("Ghbdtn", "us"), D, {"ghbdtn"}) is None
+
+
+def test_as_typed_core():
+    assert as_typed_core(W("(Ghbdtn!", "us")) == "ghbdtn"
+    assert as_typed_core(W("Авто", "ru") + W("bcghfdktybt", "us")) == "автоbcghfdktybt"
+
+
+def test_exception_matches_as_typed_core():
+    word = W("(Ghbdtn!", "us")
+    assert decide(word, D, {as_typed_core(word)}) is None
 
 
 def test_trailing_punct():

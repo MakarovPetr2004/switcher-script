@@ -77,3 +77,24 @@ def test_letter_between_taps_breaks_double():
 def test_shift_pressed_while_key_held_not_tap():
     evs = [d("KeyA", 0), d("ShiftLeft", 0.05), u("ShiftLeft", 0.1)]
     assert run(evs)[-1] is None
+
+
+def test_reset_drops_pending_tap():
+    td = TapDetector()
+    assert td.feed(d("ShiftLeft", 0)) is None
+    assert td.feed(u("ShiftLeft", 0.1)) == "single"
+    td.reset()
+    td.feed(d("ShiftLeft", 0.2))
+    assert td.feed(u("ShiftLeft", 0.25)) == "single"
+
+
+def test_reset_drops_candidate_and_held_keys():
+    td = TapDetector()
+    td.feed(d("KeyA", 0))
+    td.reset()
+    # зажатая до сброса клавиша больше не мешает тапу
+    td.feed(d("ShiftLeft", 0.1))
+    assert td.feed(u("ShiftLeft", 0.15)) == "single"
+    td.feed(d("ShiftLeft", 1.0))
+    td.reset()
+    assert td.feed(u("ShiftLeft", 1.05)) is None

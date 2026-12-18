@@ -1,6 +1,7 @@
 """Трекер текущего слова: копит нажатия до пробела."""
 
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 
 from switcher.core.detector import TypedKey
 from switcher.core.keymap import PRINTABLE_CODES, Stroke
@@ -29,6 +30,17 @@ class WordTracker:
         self.current = []
         self.last_word = []
         self.erased_since_end = 0
+
+    def word(self) -> list[TypedKey]:
+        """Слово под курсором: текущее, а если его нет — последнее завершённое."""
+        return self.current or self.last_word
+
+    def relayout(self, layouts: Sequence[str]) -> None:
+        """Слово под курсором переписано на экране: обновить раскладки его клавиш."""
+        word = self.word()
+        if len(layouts) != len(word):
+            raise ValueError("число раскладок не совпадает с длиной слова")
+        word[:] = [replace(k, layout=lay) for k, lay in zip(word, layouts)]
 
     def feed_key(self, code: str, shift: bool, layout: str) -> WordEnd | None:
         """Обрабатывает DOWN или REPEAT клавиши; на пробел возвращает WordEnd."""

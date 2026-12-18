@@ -1,0 +1,201 @@
+"""Движок: события ввода -> действия через порты. Без ввода-вывода и платформенного кода."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from switcher.core.detector import TypedKey, as_typed_core, decide, other
+from switcher.core.dictionary import Dictionary
+from switcher.core.events import Act, Click, FocusChanged, Key, LayoutChanged
+from switcher.core.keymap import PRINTABLE_CODES, Stroke
+from switcher.core.ports import Emitter, Layouts, Selection
+from switcher.core.rules import AppRules, Mode
+from switcher.core.store import ExceptionStore, StateStore
+from switcher.core.taps import TapDetector
+from switcher.core.tracker import WordTracker
+
+_SHIFTS = frozenset({"ShiftLeft", "ShiftRight"})
+# Зажатая клавиша из этого набора делает любое нажатие комбинацией, а не набором текста.
+_COMBO_MODIFIERS = frozenset({
+    "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight",
+})
+_SPACE = Stroke("Space", False)
+
+
+@dataclass(frozen=True)
+class _AutoFix:
+    """Автоисправление: исходное слово (клавиши и раскладки до правки) и переписанная часть."""
+
+    word: tuple[TypedKey, ...]
+    start: int
+
+    @property
+    def rewritten(self) -> int:
+        return len(self.word) - self.start
+
+
+class Engine:
+    def __init__(
+        self,
+        emitter: Emitter,
+        layouts: Layouts,
+        selection: Selection,
+        dicts: Mapping[str, Dictionary],
+        rules: AppRules,
+        exceptions: ExceptionStore,
+        state: StateStore,
+    ) -> None:
+        self._emitter = emitter
+        self._layouts = layouts
+        self._selection = selection
+        self._dicts = dicts
+        self._rules = rules
+        self._exceptions = exceptions
+        self._state = state
+
+        self._tracker = WordTracker()
+        self._taps = TapDetector()
+        self._mode = rules.mode_for("")  # окно ещё не известно — режим неизвестной программы
+        self._layout = layouts.current()
+        self._layout_before_tap = self._layout
+        self._shift_held: set[str] = set()
+        self._combo_held: set[str] = set()
+        # свежее автоисправление: после него не было других клавиш (для отката двойным тапом)
+        self._last_auto: _AutoFix | None = None
+        # автоисправление, которое человек может стереть и набрать заново (самообучение)
+        self._learn: _AutoFix | None = None
+
+    def toggle_auto(self) -> bool:
+        enabled = not self._state.auto_enabled
+        self._state.set_auto(enabled)
+        return enabled
+
+    def handle(self, ev: Key | Click | LayoutChanged | FocusChanged) -> None:
+        if isinstance(ev, LayoutChanged):
+            self._layout = ev.layout
+        elif isinstance(ev, FocusChanged):
+            self._mode = self._rules.mode_for(ev.app_class)
+            self._taps.reset()
+            self._reset_word()
+        elif isinstance(ev, Click):
+            self._taps.feed(ev)
+            self._reset_word()
+        else:
+            self._handle_key(ev)
+
+    # --- ввод ---
+
+    def _reset_word(self) -> None:
+        self._tracker.reset()
+        self._last_auto = None
+        self._learn = None
+
+    def _handle_key(self, ev: Key) -> None:
+        tap = self._taps.feed(ev)
+        if ev.code in _SHIFTS:
+            if ev.act is Act.DOWN:
+                self._shift_held.add(ev.code)
+            elif ev.act is Act.UP:
+                self._shift_held.discard(ev.code)
+            if tap == "single":
+                self._single_tap()
+            elif tap == "double":
+                self._double_tap()
+            return
+        if ev.act is Act.UP:
+            self._combo_held.discard(ev.code)
+            return
+        # DOWN или REPEAT не-Shift: откат автоисправления больше не к месту
+        self._last_auto = None
+        if self._combo_held and ev.code not in _COMBO_MODIFIERS:
+            self._reset_word()
+            return
+        if ev.code in _COMBO_MODIFIERS:
+            self._combo_held.add(ev.code)
+            return
+        self._feed_tracker(ev.code)
+
+    def _feed_tracker(self, code: str) -> None:
+        if code not in PRINTABLE_CODES and code != "Backspace" and code != "CapsLock":
+            # Enter, Tab, Esc, стрелки и т.п.: позиция курсора больше не известна
+            self._reset_word()
+            return
+        erased = self._tracker.erased_since_end
+        end = self._tracker.feed_key(code, bool(self._shift_held), self._layout)
+        if end is None:
+            return
+        learn, self._learn = self._learn, None
+        if self._mode is not Mode.AUTO or not self._state.auto_enabled:
+            return
+        word = end.word
+        if learn is not None and erased >= learn.rewritten + 1 and tuple(word) == learn.word:
+            # исправленное слово стёрли и набрали заново как было — человек хотел именно его
+            self._exceptions.add(as_typed_core(word))
+            return
+        fix = decide(word, self._dicts, self._exceptions)
+        if fix is None:
+            return
+        self._emitter.backspace(len(word) - fix.start + 1)
+        self._set_layout(fix.target_layout)
+        self._emitter.type_strokes([k.stroke for k in word[fix.start:]] + [_SPACE])
+        self._tracker.relayout(
+            [k.layout for k in word[: fix.start]] + [fix.target_layout] * (len(word) - fix.start)
+        )
+        self._last_auto = self._learn = _AutoFix(tuple(word), fix.start)
+
+    # --- тапы ---
+
+    def _set_layout(self, code: str) -> None:
+        self._layouts.set(code)
+        self._layout = code
+
+    def _single_tap(self) -> None:
+        if self._mode is Mode.OFF:
+            return
+        self._layout_before_tap = self._layout
+        self._set_layout(other(self._layout))
+
+    def _double_tap(self) -> None:
+        if self._mode is Mode.OFF:
+            return
+        self._set_layout(self._layout_before_tap)  # отменить первый тап
+        if self._last_auto is not None:
+            self._undo_auto(self._last_auto)
+            return
+        if self._mode in (Mode.AUTO, Mode.MANUAL):
+            language = self._selection.convert_if_selected()
+            if language is not None:
+                self._set_layout(language)
+                self._reset_word()  # текст вокруг курсора заменён
+                return
+        self._convert_last_word()
+
+    def _undo_auto(self, fix: _AutoFix) -> None:
+        """Вернуть слово как было набрано и запомнить его в исключениях."""
+        self._emitter.backspace(fix.rewritten + 1)
+        # переписанная часть — до двух смен раскладки: печатаем отрезками, каждый в своей
+        segments: list[tuple[str, list[Stroke]]] = []
+        for key in fix.word[fix.start:]:
+            if not segments or segments[-1][0] != key.layout:
+                segments.append((key.layout, []))
+            segments[-1][1].append(key.stroke)
+        segments[-1][1].append(_SPACE)
+        for layout, strokes in segments:
+            self._set_layout(layout)
+            self._emitter.type_strokes(strokes)
+        self._tracker.relayout([k.layout for k in fix.word])
+        self._exceptions.add(as_typed_core(fix.word))
+        self._last_auto = None
+        self._learn = None
+
+    def _convert_last_word(self) -> None:
+        """Переписать слово под курсором целиком в другую раскладку."""
+        completed = not self._tracker.current
+        word = self._tracker.word()
+        if not word:
+            return
+        target = other(word[0].layout)
+        strokes = [k.stroke for k in word]
+        self._emitter.backspace(len(word) + completed)
+        self._set_layout(target)
+        self._emitter.type_strokes(strokes + [_SPACE] if completed else strokes)
+        self._tracker.relayout([target] * len(word))
