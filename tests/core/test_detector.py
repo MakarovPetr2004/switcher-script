@@ -171,7 +171,7 @@ def real_dictionaries():
         from switcher.linux.hunspell import load_dictionaries
 
         return load_dictionaries()
-    except (ImportError, FileNotFoundError, OSError, RuntimeError):
+    except (FileNotFoundError, OSError, RuntimeError):
         pytest.skip("словари hunspell не установлены")
 
 
