@@ -4,8 +4,8 @@ import pytest
 
 from switcher.linux.selection import ClipboardSelection
 
-COPY = ["ydotool", "key", "29:1", "46:1", "46:0", "29:0"]
-PASTE = ["ydotool", "key", "29:1", "47:1", "47:0", "29:0"]
+COPY = ("combo", "ControlLeft", "KeyC")
+PASTE = ("combo", "ControlLeft", "KeyV")
 
 
 class FakeDesktop:
@@ -18,10 +18,18 @@ class FakeDesktop:
         self.calls = []
         self.pasted = []
 
+    def combo(self, *codes):
+        """Эмиттер: сочетания клавиш."""
+        self.calls.append(("combo", *codes))
+        if self.fail_on == self.calls[-1]:
+            raise RuntimeError("ydotoold: ConnectionRefusedError")
+        if self.calls[-1] == COPY and self.selected is not None:
+            self.clipboard = self.selected
+        elif self.calls[-1] == PASTE:
+            self.pasted.append(self.clipboard)
+
     def run(self, argv, **kwargs):
         self.calls.append(argv)
-        if self.fail_on and argv[: len(self.fail_on)] == self.fail_on:
-            raise subprocess.CalledProcessError(1, argv)
         stdout = b""
         if argv[0] == "wl-paste":
             stdout = self.clipboard
@@ -29,15 +37,11 @@ class FakeDesktop:
             self.clipboard = b""
         elif argv[0] == "wl-copy":
             self.clipboard = kwargs["input"]
-        elif argv == COPY and self.selected is not None:
-            self.clipboard = self.selected
-        elif argv == PASTE:
-            self.pasted.append(self.clipboard)
         return subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr=b"")
 
 
 def selection(desktop):
-    return ClipboardSelection(run=desktop.run, sleep=lambda s: None)
+    return ClipboardSelection(desktop, run=desktop.run, sleep=lambda s: None)
 
 
 def test_no_selection_marker_unchanged_returns_none_and_restores():
@@ -58,7 +62,7 @@ def test_marker_is_unique_per_call():
             markers.append(kwargs["input"])
         return orig(argv, **kwargs)
 
-    sel = ClipboardSelection(run=run, sleep=lambda s: None)
+    sel = ClipboardSelection(desktop, run=run, sleep=lambda s: None)
     sel.convert_if_selected()
     sel.convert_if_selected()
     assert len(markers) == 2 and markers[0] != markers[1]
@@ -100,14 +104,14 @@ def test_non_text_selection_returns_none_and_restores():
 
 def test_clipboard_restored_when_paste_fails():
     desktop = FakeDesktop(b"user data", selected=b"ghbdtn", fail_on=PASTE)
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(RuntimeError):
         selection(desktop).convert_if_selected()
     assert desktop.clipboard == b"user data"
 
 
 def test_clipboard_restored_when_copy_fails():
     desktop = FakeDesktop(b"user data", selected=b"ghbdtn", fail_on=COPY)
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(RuntimeError):
         selection(desktop).convert_if_selected()
     assert desktop.clipboard == b"user data"
 
@@ -115,5 +119,5 @@ def test_clipboard_restored_when_copy_fails():
 def test_waits_after_copy():
     desktop = FakeDesktop(b"x", selected=None)
     sleeps = []
-    ClipboardSelection(run=desktop.run, sleep=sleeps.append).convert_if_selected()
+    ClipboardSelection(desktop, run=desktop.run, sleep=sleeps.append).convert_if_selected()
     assert 0.15 in sleeps

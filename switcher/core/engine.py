@@ -134,9 +134,10 @@ class Engine:
         fix = decide(word, self._dicts, self._exceptions)
         if fix is None:
             return
-        self._emitter.backspace(len(word) - fix.start + 1)
+        # сначала раскладка: если переключить не удалось, слово на экране не тронуто
         self._set_layout(fix.target_layout)
-        self._emitter.type_strokes([k.stroke for k in word[fix.start:]] + [_SPACE])
+        self._emitter.replace(len(word) - fix.start + 1,
+                              [k.stroke for k in word[fix.start:]] + [_SPACE])
         self._tracker.relayout(
             [k.layout for k in word[: fix.start]] + [fix.target_layout] * (len(word) - fix.start)
         )
@@ -171,17 +172,19 @@ class Engine:
 
     def _undo_auto(self, fix: _AutoFix) -> None:
         """Вернуть слово как было набрано и запомнить его в исключениях."""
-        self._emitter.backspace(fix.rewritten + 1)
-        # переписанная часть — до двух смен раскладки: печатаем отрезками, каждый в своей
+        # переписанная часть — до двух смен раскладки: печатаем отрезками, каждый в своей;
+        # стирание идёт в одной пачке с первым отрезком, уже после его раскладки
         segments: list[tuple[str, list[Stroke]]] = []
         for key in fix.word[fix.start:]:
             if not segments or segments[-1][0] != key.layout:
                 segments.append((key.layout, []))
             segments[-1][1].append(key.stroke)
         segments[-1][1].append(_SPACE)
+        erase = fix.rewritten + 1
         for layout, strokes in segments:
             self._set_layout(layout)
-            self._emitter.type_strokes(strokes)
+            self._emitter.replace(erase, strokes)
+            erase = 0
         self._tracker.relayout([k.layout for k in fix.word])
         self._exceptions.add(as_typed_core(fix.word))
         self._last_auto = None
@@ -195,7 +198,6 @@ class Engine:
             return
         target = other(word[0].layout)
         strokes = [k.stroke for k in word]
-        self._emitter.backspace(len(word) + completed)
         self._set_layout(target)
-        self._emitter.type_strokes(strokes + [_SPACE] if completed else strokes)
+        self._emitter.replace(len(word) + completed, strokes + [_SPACE] if completed else strokes)
         self._tracker.relayout([target] * len(word))

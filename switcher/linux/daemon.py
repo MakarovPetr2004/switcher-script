@@ -1,7 +1,7 @@
 """switcher-daemon: события от inputd из унаследованного fd -> Engine, в одном asyncio-цикле.
 
-Всё синхронное (Engine, hunspell, вызовы busctl/ydotool) выполняется в потоке цикла:
-дескрипторы hunspell не потокобезопасны. Нажатия клавиш не пишутся ни в лог, ни на диск.
+Всё синхронное (Engine, hunspell, вызовы busctl, запись в сокет ydotoold) выполняется
+в потоке цикла: дескрипторы hunspell не потокобезопасны. Нажатия клавиш не пишутся ни в лог, ни на диск.
 """
 
 import argparse
@@ -92,17 +92,18 @@ async def serve(fd: int) -> None:
     # dbus-fast и hunspell импортируем здесь: тестам FdPump/guarded они не нужны
     from dbus_fast.aio import MessageBus
 
-    from switcher.linux.emitter import YdotoolEmitter
+    from switcher.linux.emitter import YdotooldEmitter
     from switcher.linux.hunspell import load_dictionaries
     from switcher.linux.kde import KdeLayouts, SwitcherService, export_service, watch_layouts
     from switcher.linux.selection import ClipboardSelection
 
     apps, exceptions, state = paths(Path.home())
     layouts = KdeLayouts()
+    emitter = YdotooldEmitter()
     engine = Engine(
-        emitter=YdotoolEmitter(),
+        emitter=emitter,
         layouts=layouts,
-        selection=ClipboardSelection(),
+        selection=ClipboardSelection(emitter),
         dicts=load_dictionaries(),
         rules=AppRules.load(apps),
         exceptions=ExceptionStore(exceptions),

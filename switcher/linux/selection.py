@@ -8,13 +8,11 @@
 import subprocess
 import time
 import uuid
-from functools import partial
 
 from convert_layout import (
-    convert_text, decode_text, press_copy, press_paste, read_clipboard, result_language,
-    write_clipboard,
+    convert_text, decode_text, read_clipboard, result_language, write_clipboard,
 )
-from switcher.linux.emitter import ydotool_env
+from switcher.linux.emitter import YdotooldEmitter
 
 COPY_DELAY = 0.15
 PASTE_DELAY = 0.05
@@ -22,9 +20,9 @@ PASTED_DELAY = 0.1  # программа забирает вставку из б
 
 
 class ClipboardSelection:
-    def __init__(self, run=subprocess.run, sleep=time.sleep) -> None:
+    def __init__(self, emitter: YdotooldEmitter, run=subprocess.run, sleep=time.sleep) -> None:
+        self._emitter = emitter  # Ctrl+C/Ctrl+V — через сокет ydotoold, не через argv
         self._run = run
-        self._ydotool = partial(run, env=ydotool_env(), check=True, capture_output=True)
         self._sleep = sleep
 
     def _restore(self, saved: bytes) -> None:
@@ -38,7 +36,7 @@ class ClipboardSelection:
         marker = f"switcher-{uuid.uuid4().hex}".encode()
         try:
             write_clipboard(marker, self._run)
-            press_copy(self._ydotool)
+            self._emitter.combo("ControlLeft", "KeyC")
             self._sleep(COPY_DELAY)
             copied = read_clipboard(self._run)
             text = decode_text(copied) if copied != marker else None
@@ -47,7 +45,7 @@ class ClipboardSelection:
             result = convert_text(text)
             write_clipboard(result.encode(), self._run)
             self._sleep(PASTE_DELAY)
-            press_paste(self._ydotool)
+            self._emitter.combo("ControlLeft", "KeyV")
             self._sleep(PASTED_DELAY)
             return result_language(result)
         finally:

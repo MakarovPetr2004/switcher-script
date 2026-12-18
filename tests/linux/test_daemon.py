@@ -127,11 +127,8 @@ def test_serve_end_to_end_on_private_bus(bus_address, monkeypatch, tmp_path):
     typed = []
 
     class FakeEmitter:
-        def backspace(self, n):
-            typed.append(("bs", n))
-
-        def type_strokes(self, strokes):
-            typed.append(("type", len(strokes)))
+        def replace(self, n, strokes):
+            typed.append((n, len(strokes)))
 
     class Dict:
         def __init__(self, words):
@@ -143,8 +140,8 @@ def test_serve_end_to_end_on_private_bus(bus_address, monkeypatch, tmp_path):
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", bus_address)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(kde, "KdeLayouts", FakeLayouts)
-    monkeypatch.setattr(emitter, "YdotoolEmitter", FakeEmitter)
-    monkeypatch.setattr(selection, "ClipboardSelection", lambda: None)
+    monkeypatch.setattr(emitter, "YdotooldEmitter", FakeEmitter)
+    monkeypatch.setattr(selection, "ClipboardSelection", lambda emitter: None)
     monkeypatch.setattr(hunspell, "load_dictionaries",
                         lambda: {"us": Dict({"hello"}), "ru": Dict({"привет"})})
 
@@ -177,7 +174,7 @@ def test_serve_end_to_end_on_private_bus(bus_address, monkeypatch, tmp_path):
 
     toggled = asyncio.run(scenario())
     os.close(r)
-    assert typed == [("bs", 7), ("type", 7)]
+    assert typed == [(7, 7)]
     assert toggled is False
     assert (tmp_path / ".local/share/switcher/state.json").exists()
 

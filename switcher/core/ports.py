@@ -9,9 +9,9 @@ from switcher.core.keymap import Stroke
 class Emitter(Protocol):
     """Виртуальная клавиатура. Её нажатия движок обратно не получает."""
 
-    def backspace(self, n: int) -> None: ...
-
-    def type_strokes(self, strokes: Sequence[Stroke]) -> None: ...
+    def replace(self, n_backspace: int, strokes: Sequence[Stroke]) -> None:
+        """Стереть n символов и напечатать клавиши — одной пачкой, без зазора между ними."""
+        ...
 
 
 class Layouts(Protocol):

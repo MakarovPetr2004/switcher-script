@@ -40,19 +40,22 @@ class Recorder:
         self.layout = layout
         self.selection_result = selection
         self.selection_calls = 0
+        self.sets = 0
+        self.fail_set_no = None  # номер вызова set (с 1), который падает
+
 
     # Emitter
-    def backspace(self, n):
-        self.calls.append(("backspace", n))
-
-    def type_strokes(self, strokes):
-        self.calls.append(("type", tuple(strokes)))
+    def replace(self, n, strokes):
+        self.calls.append(("replace", n, tuple(strokes)))
 
     # Layouts
     def current(self):
         return self.layout
 
     def set(self, code):
+        self.sets += 1
+        if self.sets == self.fail_set_no:
+            raise RuntimeError("busctl упал")
         self.layout = code
         self.calls.append(("set", code))
 
@@ -116,7 +119,7 @@ class Harness:
         self.engine.handle(LayoutChanged(layout))
 
 
-AUTOFIX = [("backspace", 7), ("set", "ru"), ("type", strokes(GHBDTN) + (SPACE,))]
+AUTOFIX = [("set", "ru"), ("replace", 7, strokes(GHBDTN) + (SPACE,))]
 
 
 def test_autocorrect_on_space(tmp_path):
@@ -130,7 +133,7 @@ def test_autocorrect_keeps_shift(tmp_path):
     h.type(["KeyG"], shift=True)
     h.type(GHBDTN[1:] + ["Space"])
     expected = (Stroke("KeyG", True),) + strokes(GHBDTN[1:]) + (SPACE,)
-    assert h.port.calls == [("backspace", 7), ("set", "ru"), ("type", expected)]
+    assert h.port.calls == [("set", "ru"), ("replace", 7, expected)]
 
 
 def test_no_autocorrect_in_manual_app(tmp_path):
@@ -174,9 +177,8 @@ def test_mixed_word_tail(tmp_path):
     h.layout_changed("us")  # Caps Lock посреди слова
     h.type(BCGHFDKTYBT + ["Space"])
     assert h.port.calls == [
-        ("backspace", 12),
         ("set", "ru"),
-        ("type", strokes(BCGHFDKTYBT) + (SPACE,)),
+        ("replace", 12, strokes(BCGHFDKTYBT) + (SPACE,)),
     ]
 
 
@@ -192,12 +194,11 @@ def test_double_tap_undoes_autocorrect_and_learns(tmp_path):
     h = Harness(tmp_path)
     h.type(GHBDTN + ["Space"])
     h.double_tap()
-    assert h.port.calls[3:] == [
+    assert h.port.calls[2:] == [
         ("set", "us"),  # первый тап
         ("set", "ru"),  # двойной вернул раскладку до первого тапа
-        ("backspace", 7),
         ("set", "us"),
-        ("type", strokes(GHBDTN) + (SPACE,)),
+        ("replace", 7, strokes(GHBDTN) + (SPACE,)),
     ]
     assert "ghbdtn" in h.exceptions
     # повторный набор больше не исправляется
@@ -212,12 +213,11 @@ def test_double_tap_undo_mixed_word(tmp_path):
     h.layout_changed("us")
     h.type(BCGHFDKTYBT + ["Space"])
     h.double_tap()
-    assert h.port.calls[3:] == [
+    assert h.port.calls[2:] == [
         ("set", "us"),
         ("set", "ru"),
-        ("backspace", 12),
         ("set", "us"),
-        ("type", strokes(BCGHFDKTYBT) + (SPACE,)),
+        ("replace", 12, strokes(BCGHFDKTYBT) + (SPACE,)),
     ]
     assert "автоbcghfdktybt" in h.exceptions
 
@@ -227,7 +227,7 @@ def test_key_after_autocorrect_blocks_undo(tmp_path):
     h.type(GHBDTN + ["Space"])
     h.type(["KeyA"])
     h.double_tap()
-    assert ("backspace", 7) not in h.port.calls[3:]
+    assert not any(c[:2] == ("replace", 7) for c in h.port.calls[2:])
     assert "ghbdtn" not in h.exceptions
 
 
@@ -244,17 +244,15 @@ def test_double_tap_last_word_when_no_selection(tmp_path):
     h.type(GHBDTN)
     h.double_tap()
     assert h.port.calls[2:] == [
-        ("backspace", 6),
         ("set", "ru"),
-        ("type", strokes(GHBDTN)),
+        ("replace", 6, strokes(GHBDTN)),
     ]
     assert h.port.selection_calls == 1
     # слово в трекере теперь в ru: повторный двойной тап возвращает его в us
     h.double_tap()
-    assert h.port.calls[-3:] == [
-        ("backspace", 6),
+    assert h.port.calls[-2:] == [
         ("set", "us"),
-        ("type", strokes(GHBDTN)),
+        ("replace", 6, strokes(GHBDTN)),
     ]
 
 
@@ -263,9 +261,8 @@ def test_double_tap_completed_last_word(tmp_path):
     h.type(GHBDTN + ["Space"])
     h.double_tap()
     assert h.port.calls[2:] == [
-        ("backspace", 7),
         ("set", "ru"),
-        ("type", strokes(GHBDTN) + (SPACE,)),
+        ("replace", 7, strokes(GHBDTN) + (SPACE,)),
     ]
 
 
@@ -275,9 +272,8 @@ def test_terminal_double_tap_skips_selection(tmp_path):
     h.double_tap()
     assert h.port.selection_calls == 0
     assert h.port.calls[2:] == [
-        ("backspace", 6),
         ("set", "ru"),
-        ("type", strokes(GHBDTN)),
+        ("replace", 6, strokes(GHBDTN)),
     ]
 
 
@@ -333,7 +329,7 @@ def test_click_clears_last_auto(tmp_path):
     h.type(GHBDTN + ["Space"])
     h.engine.handle(Click(h._tick()))
     h.double_tap()
-    assert h.port.calls[3:] == [("set", "us"), ("set", "ru")]
+    assert h.port.calls[2:] == [("set", "us"), ("set", "ru")]
     assert "ghbdtn" not in h.exceptions
 
 
@@ -342,7 +338,7 @@ def test_focus_change_clears_last_auto(tmp_path):
     h.type(GHBDTN + ["Space"])
     h.engine.handle(FocusChanged("org.telegram.desktop"))
     h.double_tap()
-    assert h.port.calls[3:] == [("set", "us"), ("set", "ru")]
+    assert h.port.calls[2:] == [("set", "us"), ("set", "ru")]
     assert "ghbdtn" not in h.exceptions
 
 
@@ -360,3 +356,32 @@ def test_double_tap_with_nothing_does_only_layout(tmp_path, mode_app):
     h = Harness(tmp_path, app=mode_app)
     h.double_tap()
     assert h.port.calls == [("set", "ru"), ("set", "us")]
+
+
+# --- порядок: сначала раскладка, затем одна пачка «Backspace + клавиши» ---
+
+
+def test_autocorrect_set_failure_erases_nothing(tmp_path):
+    h = Harness(tmp_path)
+    h.port.fail_set_no = 1
+    with pytest.raises(RuntimeError):
+        h.type(GHBDTN + ["Space"])
+    assert h.port.calls == []
+
+
+def test_double_tap_set_failure_erases_nothing(tmp_path):
+    h = Harness(tmp_path, app="org.kde.konsole")
+    h.type(GHBDTN)
+    h.port.fail_set_no = 3  # первый тап, отмена первого тапа, раскладка слова
+    with pytest.raises(RuntimeError):
+        h.double_tap()
+    assert not any(c[0] == "replace" for c in h.port.calls)
+
+
+def test_undo_set_failure_erases_nothing(tmp_path):
+    h = Harness(tmp_path)
+    h.type(GHBDTN + ["Space"])
+    h.port.fail_set_no = 4  # 1 — автоисправление, 2–3 — тапы, 4 — раскладка отката
+    with pytest.raises(RuntimeError):
+        h.double_tap()
+    assert [c for c in h.port.calls if c[0] == "replace"] == [AUTOFIX[1]]
