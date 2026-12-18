@@ -104,7 +104,10 @@ class ExceptionsWindow(QWidget):
         layout.addLayout(segments)
         layout.addWidget(self.tabs, 1)
 
+        # в обе стороны: Ctrl+Tab у QTabWidget работает и со скрытой полосой;
+        # петли нет — setCurrentIndex с тем же индексом сигнала не шлёт
         self.segments.currentChanged.connect(self.tabs.setCurrentIndex)
+        self.tabs.currentChanged.connect(self.segments.setCurrentIndex)
 
         self.words_plus.clicked.connect(self._add_word)
         self.words_minus.clicked.connect(self._remove_word)

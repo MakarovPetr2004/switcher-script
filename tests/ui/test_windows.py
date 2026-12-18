@@ -231,6 +231,21 @@ def test_segments_switch_tabs(qapp, tmp_path):
     assert window.tabs.currentIndex() == 0
 
 
+def test_keyboard_tab_switch_keeps_segments_in_sync(qapp, tmp_path):
+    """Ctrl+Tab у QTabWidget работает и со скрытой полосой: сегменты должны следовать."""
+    window, _, _ = _exceptions_window(tmp_path)
+    window.show()
+    try:
+        window.words_list.setFocus()
+        QTest.keyClick(window.words_list, Qt.Key.Key_Tab, Qt.KeyboardModifier.ControlModifier)
+        assert window.tabs.currentIndex() == 1
+        assert window.segments.currentIndex() == 1
+        window.segments.buttons[0].click()
+        assert window.tabs.currentIndex() == 0
+    finally:
+        window.close()
+
+
 def test_exceptions_show_words_and_programs(qapp, tmp_path):
     (tmp_path / "exceptions.txt").write_text("привет\nhello\n", encoding="utf-8")
     (tmp_path / "apps.toml").write_text('[apps]\n"org.gnome.gedit" = "manual"\n', encoding="utf-8")
