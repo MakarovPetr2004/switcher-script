@@ -149,12 +149,14 @@ def test_service_on_bus(bus_address):
             return state["auto"]
 
         server = await MessageBus(bus_address=bus_address).connect()
-        await export_service(server, SwitcherService(on_focus=focus.append, on_toggle=toggle))
+        await export_service(server, SwitcherService(
+            on_focus=lambda cls, fs: focus.append((cls, fs)), on_toggle=toggle))
         client = await MessageBus(bus_address=bus_address).connect()
         intro = await client.introspect(SERVICE_NAME, SERVICE_PATH)
         iface = client.get_proxy_object(SERVICE_NAME, SERVICE_PATH, intro).get_interface(
             SERVICE_NAME)
-        await iface.call_active_window("org.kde.konsole")
+        await iface.call_active_window("org.kde.konsole", False)
+        await iface.call_active_window("some.game", True)
         result = await iface.call_toggle_auto()
         # второй экземпляр демона не должен стартовать
         other = await MessageBus(bus_address=bus_address).connect()
@@ -165,7 +167,7 @@ def test_service_on_bus(bus_address):
         return focus, result
 
     focus, result = asyncio.run(scenario())
-    assert focus == ["org.kde.konsole"]
+    assert focus == [("org.kde.konsole", False), ("some.game", True)]
     assert result is False
 
 

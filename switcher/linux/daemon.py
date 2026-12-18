@@ -111,9 +111,9 @@ async def serve(fd: int) -> None:
     )
     handle = guarded(engine.handle)
 
-    def on_focus(app_class: str) -> None:
-        log.debug("активное окно: %s", app_class)
-        handle(FocusChanged(app_class))
+    def on_focus(app_class: str, fullscreen: bool) -> None:
+        log.debug("активное окно: %s%s", app_class, " (весь экран)" if fullscreen else "")
+        handle(FocusChanged(app_class, fullscreen))
 
     bus = await MessageBus().connect()
     await export_service(bus, SwitcherService(on_focus=on_focus, on_toggle=engine.toggle_auto))

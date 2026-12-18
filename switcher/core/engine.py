@@ -73,7 +73,7 @@ class Engine:
         if isinstance(ev, LayoutChanged):
             self._layout = ev.layout
         elif isinstance(ev, FocusChanged):
-            self._mode = self._rules.mode_for(ev.app_class)
+            self._mode = self._rules.mode_for(ev.app_class, ev.fullscreen)
             self._taps.reset()
             self._reset_word()
         elif isinstance(ev, Click):

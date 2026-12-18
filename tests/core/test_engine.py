@@ -459,3 +459,38 @@ def test_repeat_backspace_erases_in_tracker(tmp_path):
     h.engine.handle(Key("Backspace", Act.UP, t + 0.6))
     h.type(["Space"])
     assert h.port.calls == AUTOFIX
+
+
+# --- игры и окна без класса ---
+
+
+def test_unknown_fullscreen_window_is_off(tmp_path):
+    h = Harness(tmp_path, selection="ru")
+    h.engine.handle(FocusChanged("some.game", fullscreen=True))
+    h.single_tap()
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == []
+
+
+def test_leaving_fullscreen_restores_mode(tmp_path):
+    h = Harness(tmp_path)
+    h.engine.handle(FocusChanged("some.game", fullscreen=True))
+    h.engine.handle(FocusChanged("some.game", fullscreen=False))
+    h.single_tap()
+    assert h.port.calls == [("set", "ru")]  # manual: тап снова работает
+
+
+def test_explicit_auto_app_fullscreen_still_auto(tmp_path):
+    h = Harness(tmp_path)
+    h.engine.handle(FocusChanged("google-chrome", fullscreen=True))
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == AUTOFIX
+
+
+def test_no_window_resets_word_and_mode(tmp_path):
+    h = Harness(tmp_path)  # telegram: auto
+    h.type(GHBDTN)
+    h.engine.handle(FocusChanged(""))  # экран блокировки
+    h.type(["Space"])
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == []  # слово сброшено, режим manual — без автоисправления

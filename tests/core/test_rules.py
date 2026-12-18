@@ -53,3 +53,24 @@ def test_unknown_mode_skips_only_bad_entry(tmp_path: Path, capsys: pytest.Captur
     assert rules.mode_for("org.telegram.desktop") is Mode.AUTO  # умолчание
     assert rules.mode_for("my.app") is Mode.TERMINAL
     assert "bogus" in capsys.readouterr().err
+
+
+def test_unknown_fullscreen_is_off(tmp_path: Path):
+    rules = AppRules.load(tmp_path / "нет.toml")
+    assert rules.mode_for("some.game", fullscreen=True) is Mode.OFF
+    assert rules.mode_for("some.game", fullscreen=False) is Mode.MANUAL
+
+
+def test_explicit_rule_beats_fullscreen(tmp_path: Path):
+    path = tmp_path / "apps.toml"
+    path.write_text('[apps]\n"my.game" = "auto"\n[prefixes]\n"gm_" = "terminal"\n',
+                    encoding="utf-8")
+    rules = AppRules.load(path)
+    assert rules.mode_for("google-chrome", fullscreen=True) is Mode.AUTO  # видео на весь экран
+    assert rules.mode_for("my.game", fullscreen=True) is Mode.AUTO
+    assert rules.mode_for("gm_1", fullscreen=True) is Mode.TERMINAL
+
+
+def test_no_window_is_unknown_mode(tmp_path: Path):
+    # экран блокировки / нет активного окна: KWin-скрипт шлёт пустой класс
+    assert AppRules.load(tmp_path / "нет.toml").mode_for("") is Mode.MANUAL

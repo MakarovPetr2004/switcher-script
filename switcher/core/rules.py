@@ -74,11 +74,12 @@ class AppRules:
         _parse_section(data.get("prefixes", {}), "prefixes", prefixes)
         return cls(apps, prefixes)
 
-    def mode_for(self, app_class: str) -> Mode:
+    def mode_for(self, app_class: str, fullscreen: bool = False) -> Mode:
+        """Явные правила важнее всего; неизвестная программа на весь экран — игра: OFF."""
         name = app_class.lower()
         if name in self._apps:
             return self._apps[name]
         for prefix, mode in self._prefixes.items():
             if name.startswith(prefix):
                 return mode
-        return UNKNOWN_MODE
+        return Mode.OFF if fullscreen else UNKNOWN_MODE

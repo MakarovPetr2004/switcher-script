@@ -32,6 +32,7 @@ CONFIG = Path("/etc/switcher/inputd.conf")
 LIB = Path("/usr/local/lib/switcher")
 PTRACE_SCOPE = Path("/proc/sys/kernel/yama/ptrace_scope")
 RETRY = 2.0  # пауза перед повторной попыткой: нет сессии, демон умер, опрос /dev/input
+TERM_TIMEOUT = 5.0  # после SIGTERM демону столько на выход, затем SIGKILL
 
 # Коды linux/input-event-codes.h; сверка с evdev.ecodes — в тестах
 EV_KEY = 1
@@ -291,13 +292,37 @@ async def wait_exit(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
+async def watch_session(uid: int, proc: subprocess.Popen, exited: asyncio.Future,
+                        find: Callable[[int], dict[str, str] | None] = find_session,
+                        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+                        term_timeout: float = TERM_TIMEOUT) -> None:
+    """Пока демон жив, раз в RETRY проверять сессию; сессии нет (выход, нет bus или
+    wayland-сокета) — SIGTERM, не вышел за term_timeout — SIGKILL. logind не трогаем."""
+    while not exited.done():
+        await sleep(RETRY)
+        if exited.done():
+            return
+        if find(uid) is not None:
+            continue
+        log.info("сессии больше нет: останавливаю демон, pid %d", proc.pid)
+        proc.terminate()
+        try:
+            await asyncio.wait_for(asyncio.shield(exited), term_timeout)
+        except TimeoutError:
+            log.warning("демон не вышел по SIGTERM за %.0f с: SIGKILL", term_timeout)
+            proc.kill()
+        return
+
+
 async def supervise(uid: int, user: str, forwarder: Forwarder,
                     find: Callable[[int], dict[str, str] | None] = find_session,
                     spawn: Callable[..., tuple] = spawn_daemon,
                     wait: Callable[..., Awaitable[None]] = wait_exit,
-                    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
-    """Нет сессии — ждать; есть — запустить демон; умер — перезапуск через RETRY.
-    Сокет подключён к пересылке только пока демон жив."""
+                    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+                    watch: Callable[..., Awaitable[None]] = watch_session) -> None:
+    """Нет сессии — ждать; есть — запустить демон; умер — перезапуск через RETRY;
+    сессия закончилась — остановить демон (watch). Сокет подключён к пересылке только
+    пока демон жив."""
     while True:
         env = find(uid)
         if env is None:
@@ -311,9 +336,13 @@ async def supervise(uid: int, user: str, forwarder: Forwarder,
             continue
         log.info("демон запущен, pid %d", proc.pid)
         forwarder.attach(sock)
+        exited = asyncio.ensure_future(wait(proc))
+        watcher = asyncio.ensure_future(watch(uid, proc, exited, find=find, sleep=sleep))
         try:
-            await wait(proc)
+            await exited
         finally:
+            watcher.cancel()
+            exited.cancel()
             forwarder.detach()
             sock.close()
         log.info("демон завершился (код %s), перезапуск через %.0f с", proc.returncode, RETRY)

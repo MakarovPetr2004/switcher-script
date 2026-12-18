@@ -105,14 +105,16 @@ async def watch_layouts(
 class SwitcherService(ServiceInterface):
     """net.local.Switcher: класс активного окна от KWin-скрипта и переключатель автоисправления."""
 
-    def __init__(self, on_focus: Callable[[str], None], on_toggle: Callable[[], bool]) -> None:
+    def __init__(self, on_focus: Callable[[str, bool], None],
+                 on_toggle: Callable[[], bool]) -> None:
         super().__init__(SERVICE_NAME)
         self._on_focus = on_focus
         self._on_toggle = on_toggle
 
     @dbus_method()
-    def ActiveWindow(self, resource_class: DBusStr) -> None:
-        self._on_focus(resource_class)
+    def ActiveWindow(self, resource_class: DBusStr, fullscreen: DBusBool) -> None:
+        """Класс активного окна ("" — окна нет) и признак полноэкранности."""
+        self._on_focus(resource_class, fullscreen)
 
     @dbus_method()
     def ToggleAuto(self) -> DBusBool:

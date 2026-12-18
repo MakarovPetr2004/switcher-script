@@ -158,7 +158,7 @@ def test_serve_end_to_end_on_private_bus(bus_address, monkeypatch, tmp_path):
                 await asyncio.sleep(0.02)
         iface = client.get_proxy_object(kde.SERVICE_NAME, kde.SERVICE_PATH, intro) \
             .get_interface(kde.SERVICE_NAME)
-        await iface.call_active_window("org.telegram.desktop")  # режим auto
+        await iface.call_active_window("org.telegram.desktop", False)  # режим auto
         # ghbdtn + пробел в us -> исправление в «привет»
         for code in (34, 35, 48, 32, 20, 49, 57):
             os.write(w, b"K %d 1\nK %d 0\n" % (code, code))

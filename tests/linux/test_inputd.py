@@ -438,6 +438,108 @@ def test_scan_opens_wanted_and_skips_others():
 
 # --- супервизор ---
 
+async def idle(*args, **kwargs):
+    """Наблюдатель сессии, который ничего не делает: тест про перезапуски, не про сессию."""
+
+
+class FakeProc:
+    def __init__(self, obey_term=True):
+        self.pid = 42
+        self.returncode = None
+        self.obey_term = obey_term
+        self.signals = []
+        self.exited = asyncio.get_running_loop().create_future()
+
+    def _exit(self, code):
+        self.returncode = code
+        if not self.exited.done():
+            self.exited.set_result(None)
+
+    def terminate(self):
+        self.signals.append("term")
+        if self.obey_term:
+            self._exit(-15)
+
+    def kill(self):
+        self.signals.append("kill")
+        self._exit(-9)
+
+
+async def fast_sleep(seconds):
+    await asyncio.sleep(0)
+
+
+def test_watch_session_terminates_daemon_when_session_gone():
+    async def scenario():
+        proc = FakeProc()
+        sessions = iter([{"HOME": "/h"}, None])
+        await asyncio.wait_for(inputd.watch_session(
+            1000, proc, proc.exited, find=lambda uid: next(sessions), sleep=fast_sleep,
+            term_timeout=1.0), 5)
+        assert proc.signals == ["term"]
+
+    asyncio.run(scenario())
+
+
+def test_watch_session_kills_daemon_ignoring_term():
+    async def scenario():
+        proc = FakeProc(obey_term=False)
+        await asyncio.wait_for(inputd.watch_session(
+            1000, proc, proc.exited, find=lambda uid: None, sleep=fast_sleep,
+            term_timeout=0.01), 5)
+        assert proc.signals == ["term", "kill"]
+
+    asyncio.run(scenario())
+
+
+def test_watch_session_stops_when_daemon_exits_by_itself():
+    async def scenario():
+        proc = FakeProc()
+        finds = []
+
+        async def sleep(seconds):
+            proc._exit(0)  # демон умер сам, пока наблюдатель ждал
+
+        await asyncio.wait_for(inputd.watch_session(
+            1000, proc, proc.exited, find=finds.append, sleep=sleep), 5)
+        assert finds == [] and proc.signals == []
+
+    asyncio.run(scenario())
+
+
+def test_supervisor_stops_daemon_on_logout_then_waits_for_session():
+    async def scenario():
+        sessions = iter([{"HOME": "/h"}, {"HOME": "/h"}, None, None])
+        procs, sleeps = [], []
+        fwd = inputd.Forwarder()
+
+        def find(uid):
+            try:
+                return next(sessions)
+            except StopIteration:
+                raise asyncio.CancelledError from None
+
+        def spawn(user, env):
+            a, b = socket.socketpair()
+            b.close()
+            procs.append(FakeProc())
+            return procs[-1], a
+
+        async def wait(proc):
+            await proc.exited
+
+        async def sleep(seconds):
+            sleeps.append(seconds)
+            await asyncio.sleep(0)
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(inputd.supervise(
+                1000, "n1", fwd, find=find, spawn=spawn, wait=wait, sleep=sleep), 5)
+        assert len(procs) == 1 and procs[0].signals == ["term"]
+        assert fwd._sock is None
+
+    asyncio.run(scenario())
+
 def test_supervisor_waits_for_session_then_restarts_daemon():
     async def scenario():
         sessions = iter([None, None, {"HOME": "/h"}, {"HOME": "/h"}])
@@ -463,7 +565,7 @@ def test_supervisor_waits_for_session_then_restarts_daemon():
 
         with pytest.raises(asyncio.CancelledError):
             await inputd.supervise(1000, "n1", fwd, find=find, spawn=spawn, wait=wait,
-                                   sleep=sleep)
+                                   sleep=sleep, watch=idle)
         assert spawned == [("n1", {"HOME": "/h"})] * 2
         assert attached == [True, True]
         assert sleeps == [2.0, 2.0, 2.0]  # два раза нет сессии, один перезапуск
@@ -487,7 +589,7 @@ def test_supervisor_survives_spawn_error():
 
         with pytest.raises(asyncio.CancelledError):
             await inputd.supervise(1000, "n1", inputd.Forwarder(), find=lambda uid: {},
-                                   spawn=spawn, wait=None, sleep=sleep)
+                                   spawn=spawn, wait=None, sleep=sleep, watch=idle)
         assert sleeps == [2.0]
 
     asyncio.run(scenario())

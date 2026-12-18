@@ -29,4 +29,7 @@ class LayoutChanged:
 
 @dataclass(frozen=True)
 class FocusChanged:
+    """Активное окно сменилось. Пустой класс — окна нет (экран блокировки, рабочий стол)."""
+
     app_class: str
+    fullscreen: bool = False
