@@ -1,0 +1,80 @@
+"""Режимы работы по программам: точные классы окон и префиксы, дополняемые из apps.toml."""
+
+import sys
+import tomllib
+from enum import Enum
+from pathlib import Path
+
+
+class Mode(Enum):
+    AUTO = "auto"
+    MANUAL = "manual"
+    TERMINAL = "terminal"
+    OFF = "off"
+
+
+# Умолчания: классы окон provisional, уточняются по реальным resourceClass KWin.
+# Ключи в нижнем регистре: сравнение идёт без учёта регистра.
+DEFAULT_APPS: dict[str, Mode] = {
+    "org.telegram.desktop": Mode.AUTO,
+    "google-chrome": Mode.AUTO,
+    "zen": Mode.AUTO,
+    "obsidian": Mode.AUTO,
+    "claude": Mode.AUTO,
+    "onlyoffice desktop editors": Mode.AUTO,
+    "org.kde.kate": Mode.AUTO,
+    "jetbrains-pycharm": Mode.MANUAL,
+    "jetbrains-datagrip": Mode.MANUAL,
+    "code": Mode.MANUAL,
+    "org.kde.konsole": Mode.TERMINAL,
+    "alacritty": Mode.TERMINAL,
+    "steam": Mode.OFF,
+}
+DEFAULT_PREFIXES: dict[str, Mode] = {"steam_app_": Mode.OFF}
+UNKNOWN_MODE = Mode.MANUAL
+
+
+def _warn(message: str) -> None:
+    print(f"switcher: apps.toml: {message}", file=sys.stderr)
+
+
+def _parse_section(section: object, name: str, target: dict[str, Mode]) -> None:
+    """Дополнить target записями секции; плохие записи пропускаем с сообщением в stderr."""
+    if not isinstance(section, dict):
+        _warn(f"секция [{name}] должна быть таблицей, пропущена")
+        return
+    for key, value in section.items():
+        try:
+            target[key.lower()] = Mode(value)
+        except ValueError:
+            _warn(f"неизвестный режим {value!r} для {key!r}, оставлено умолчание")
+
+
+class AppRules:
+    def __init__(self, apps: dict[str, Mode], prefixes: dict[str, Mode]) -> None:
+        self._apps = apps
+        self._prefixes = prefixes
+
+    @classmethod
+    def load(cls, path: Path) -> "AppRules":
+        apps = dict(DEFAULT_APPS)
+        prefixes = dict(DEFAULT_PREFIXES)
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return cls(apps, prefixes)
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            _warn(f"не удалось прочитать {path}: {exc}; используются умолчания")
+            return cls(apps, prefixes)
+        _parse_section(data.get("apps", {}), "apps", apps)
+        _parse_section(data.get("prefixes", {}), "prefixes", prefixes)
+        return cls(apps, prefixes)
+
+    def mode_for(self, app_class: str) -> Mode:
+        name = app_class.lower()
+        if name in self._apps:
+            return self._apps[name]
+        for prefix, mode in self._prefixes.items():
+            if name.startswith(prefix):
+                return mode
+        return UNKNOWN_MODE
