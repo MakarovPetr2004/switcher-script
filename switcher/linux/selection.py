@@ -10,7 +10,7 @@ import time
 import uuid
 
 from convert_layout import (
-    convert_text, decode_text, read_clipboard, result_language, write_clipboard,
+    TIMEOUT, convert_text, decode_text, read_clipboard, result_language, write_clipboard,
 )
 from switcher.linux.emitter import YdotooldEmitter
 
@@ -30,17 +30,18 @@ class ClipboardSelection:
         """Маркер с подсказкой --sensitive: менеджер буфера (Klipper) не пишет его в историю."""
         if self._sensitive is None:
             try:
-                help_ = self._run(["wl-copy", "--help"], capture_output=True, timeout=2)
+                help_ = self._run(["wl-copy", "--help"], capture_output=True, timeout=TIMEOUT)
                 self._sensitive = b"--sensitive" in (help_.stdout or b"") + (help_.stderr or b"")
             except (OSError, subprocess.SubprocessError):
                 self._sensitive = False
-        self._run(["wl-copy", "--sensitive"] if self._sensitive else ["wl-copy"], input=marker)
+        self._run(["wl-copy", "--sensitive"] if self._sensitive else ["wl-copy"], input=marker,
+                  timeout=TIMEOUT)
 
     def _restore(self, saved: bytes) -> None:
         if saved:
             write_clipboard(saved, self._run)
         else:
-            self._run(["wl-copy", "--clear"])  # буфер был пуст — маркер не оставляем
+            self._run(["wl-copy", "--clear"], timeout=TIMEOUT)  # буфер был пуст — маркер не оставляем
 
     def convert_if_selected(self) -> str | None:
         saved = read_clipboard(self._run)

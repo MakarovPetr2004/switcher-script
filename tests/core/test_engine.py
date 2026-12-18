@@ -494,3 +494,22 @@ def test_no_window_resets_word_and_mode(tmp_path):
     h.type(["Space"])
     h.type(GHBDTN + ["Space"])
     assert h.port.calls == []  # слово сброшено, режим manual — без автоисправления
+
+
+# --- залипшие модификаторы ---
+
+
+def test_focus_change_forgets_held_ctrl(tmp_path):
+    h = Harness(tmp_path)
+    h.engine.handle(Key("ControlLeft", Act.DOWN, h._tick()))  # отпускание ушло другому окну
+    h.engine.handle(FocusChanged("org.telegram.desktop"))
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == AUTOFIX
+
+
+def test_focus_change_forgets_held_shift(tmp_path):
+    h = Harness(tmp_path)
+    h.engine.handle(Key("ShiftLeft", Act.DOWN, h._tick()))
+    h.engine.handle(FocusChanged("org.telegram.desktop"))
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == AUTOFIX  # без Shift: строчные

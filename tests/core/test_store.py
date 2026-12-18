@@ -47,3 +47,33 @@ def test_state_broken_file_is_default(tmp_path: Path):
     assert StateStore(path).auto_enabled is True
     path.write_text('["не", "объект"]')
     assert StateStore(path).auto_enabled is True
+
+
+def test_exceptions_file_and_dir_private(tmp_path: Path):
+    path = tmp_path / "data" / "exceptions.txt"
+    ExceptionStore(path).add("слово")
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_existing_exceptions_file_made_private(tmp_path: Path):
+    path = tmp_path / "exceptions.txt"
+    path.write_text("старое\n")
+    path.chmod(0o644)
+    ExceptionStore(path).add("слово")
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_existing_data_dir_made_private(tmp_path: Path):
+    data = tmp_path / "data"
+    data.mkdir(mode=0o755)
+    data.chmod(0o755)
+    StateStore(data / "state.json").set_auto(True)
+    assert data.stat().st_mode & 0o777 == 0o700
+
+
+def test_state_file_and_dir_private(tmp_path: Path):
+    path = tmp_path / "data" / "state.json"
+    StateStore(path).set_auto(False)
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.parent.stat().st_mode & 0o777 == 0o700

@@ -6,6 +6,13 @@ import tempfile
 from pathlib import Path
 
 
+def _private_dir(path: Path) -> None:
+    """Каталог данных 0700: создаётся так, а оставшийся от прежней версии — правится.
+    Промежуточные каталоги (~/.local/share) создаются с правами по умолчанию и не трогаются."""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+
+
 class ExceptionStore:
     """Слова, которые не исправляем. Одно слово в строке, в нижнем регистре, без контекста."""
 
@@ -26,8 +33,10 @@ class ExceptionStore:
         word = word.strip().lower()
         if not word or word in self._words():
             return
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        with self._path.open("a", encoding="utf-8") as file:
+        _private_dir(self._path.parent)
+        fd = os.open(self._path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        os.fchmod(fd, 0o600)  # файл мог остаться от прежней версии с правами 644
+        with os.fdopen(fd, "a", encoding="utf-8") as file:
             file.write(word + "\n")
 
 
@@ -48,8 +57,8 @@ class StateStore:
         return True
 
     def set_auto(self, enabled: bool) -> None:
-        """Атомарная запись: временный файл в том же каталоге + os.replace."""
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+        """Атомарная запись: временный файл (mkstemp — 0600) в том же каталоге + os.replace."""
+        _private_dir(self._path.parent)
         fd, tmp = tempfile.mkstemp(dir=self._path.parent, prefix=".state-")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as file:

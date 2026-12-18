@@ -119,6 +119,15 @@ def test_lost_echo_expires():
     assert kde.on_layout_changed(1) == LayoutChanged("ru")
 
 
+def test_echo_wait_is_short():
+    # опоздавшее эхо дольше 0,3 с не ждём: иначе съели бы смену раскладки человеком
+    clock = Clock()
+    kde, _ = layouts(clock=clock)
+    kde.set("ru")
+    clock.t += 0.31
+    assert kde.on_layout_changed(1) == LayoutChanged("ru")
+
+
 def test_layout_list_changed_refreshes_mapping():
     busctl = FakeBusctl(codes=("us", "ru"))
     kde, _ = layouts(busctl)

@@ -187,3 +187,22 @@ def test_parse_args_requires_fd():
     import pytest
     with pytest.raises(SystemExit):
         daemon.parse_args([])
+
+
+def test_main_makes_fd_non_inheritable(monkeypatch):
+    r, w = os.pipe()
+    os.set_inheritable(r, True)
+    seen = []
+    monkeypatch.setattr(daemon, "disable_core_dumps", lambda: None)
+
+    def fake_run(coro):
+        seen.append(os.get_inheritable(r))
+        coro.close()
+
+    monkeypatch.setattr(daemon.asyncio, "run", fake_run)
+    try:
+        daemon.main(r)
+    finally:
+        os.close(r)
+        os.close(w)
+    assert seen == [False]  # дочерние процессы (busctl, wl-copy) конец сокета не получат

@@ -12,7 +12,7 @@ DEPS := python-evdev python-dbus-fast hunspell-ru hunspell-en_us
 USER_NAME ?= $(SUDO_USER)
 
 # Только исходники пакета: без __pycache__ и .pyc; тесты лежат вне switcher/.
-PKG_FILES := $(shell cd $(SRC) && find switcher -name '*.py' -not -path '*/__pycache__/*' | LC_ALL=C sort)
+PKG_FILES := $(shell cd $(SRC) && find switcher -type f -name '*.py' -not -path '*/__pycache__/*' | LC_ALL=C sort)
 PKG_DIRS := $(sort $(patsubst %/,%,$(dir $(PKG_FILES))))
 TOP_FILES := convert_layout.py install/switcher_inputd.py install/switcher_daemon.py
 

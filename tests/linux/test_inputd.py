@@ -632,3 +632,26 @@ def test_disable_core_dumps_shared_with_daemon():
     from switcher.linux import daemon, hardening
     assert inputd.disable_core_dumps is hardening.disable_core_dumps
     assert daemon.disable_core_dumps is hardening.disable_core_dumps
+
+
+def test_supervisor_refuses_root_user_without_restart_spam(caplog):
+    async def scenario():
+        sleeps, spawned = [], []
+
+        def spawn(user, env):
+            spawned.append(user)
+            raise AssertionError("демон от root запускать нельзя")
+
+        async def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 3:
+                raise asyncio.CancelledError
+
+        with pytest.raises(asyncio.CancelledError):
+            await inputd.supervise(0, "root", inputd.Forwarder(), find=lambda uid: {},
+                                   spawn=spawn, wait=None, sleep=sleep, watch=idle)
+        assert spawned == [] and sleeps == [2.0] * 3
+
+    with caplog.at_level("ERROR", logger="switcher-inputd"):
+        asyncio.run(scenario())
+    assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 1

@@ -51,3 +51,22 @@ def test_set_layout_calls_busctl_with_index():
     argv = run.calls[-1]
     assert argv[:2] == ["busctl", "--user"]
     assert argv[-3:] == ["setLayout", "u", "1"]
+
+
+def test_every_busctl_call_has_timeout():
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(kwargs.get("timeout"))
+        return subprocess.CompletedProcess(argv, 0, stdout=OUT, stderr="")
+
+    set_layout("ru", run=run)
+    assert seen and all(t == 2 for t in seen)
+
+
+def test_busctl_timeout_is_an_error():
+    def run(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        layout_index("ru", run=run)

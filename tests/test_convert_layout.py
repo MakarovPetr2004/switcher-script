@@ -236,3 +236,21 @@ class TestSetLayoutAfterConversion(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("--fix-layout", result.stderr)
+
+
+class TestSubprocessTimeouts(unittest.TestCase):
+
+    def test_every_clipboard_flow_call_has_timeout(self):
+        seen = []
+
+        def fake_run(cmd, *args, **kwargs):
+            seen.append((cmd[0], kwargs.get("timeout")))
+            stdout = b"ghbdtn" if cmd[0] == "wl-paste" else b""
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout)
+
+        with mock.patch("subprocess.run", side_effect=fake_run), \
+             mock.patch("time.sleep"), \
+             mock.patch("switcher.linux.kde_layout_cli.set_layout"):
+            convert_layout.clipboard_flow()
+        self.assertEqual({name for name, _ in seen}, {"wl-paste", "wl-copy", "ydotool"})
+        self.assertEqual({t for _, t in seen}, {2})

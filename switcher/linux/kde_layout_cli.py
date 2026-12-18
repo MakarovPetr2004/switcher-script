@@ -5,12 +5,13 @@ import subprocess
 
 _BUSCTL = ["busctl", "--user"]
 _ARGS = ["org.kde.keyboard", "/Layouts", "org.kde.KeyboardLayouts"]
+TIMEOUT = 2  # зависшая шина не должна держать демон: TimeoutExpired — обычная ошибка
 
 
 def _call(method: str, *args: str, run=subprocess.run) -> list:
     result = run(
         [*_BUSCTL, "--json=short", "call", *_ARGS, method, *args],
-        capture_output=True, text=True, check=True,
+        capture_output=True, text=True, check=True, timeout=TIMEOUT,
     )
     return json.loads(result.stdout)["data"]
 

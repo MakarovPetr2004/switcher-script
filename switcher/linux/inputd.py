@@ -323,6 +323,11 @@ async def supervise(uid: int, user: str, forwarder: Forwarder,
     """Нет сессии — ждать; есть — запустить демон; умер — перезапуск через RETRY;
     сессия закончилась — остановить демон (watch). Сокет подключён к пересылке только
     пока демон жив."""
+    if uid == 0:
+        # демон с нажатиями от root — нет; выход дал бы рестарт-спам systemd: просто ждём
+        log.error("user= в %s — root (uid 0): демон не запускается", CONFIG)
+        while True:
+            await sleep(RETRY)
     while True:
         env = find(uid)
         if env is None:

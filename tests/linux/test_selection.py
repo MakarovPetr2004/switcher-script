@@ -18,6 +18,7 @@ class FakeDesktop:
         self.selected = selected
         self.fail_on = fail_on
         self.calls = []
+        self.timeouts = []
         self.pasted = []
 
     def combo(self, *codes):
@@ -32,6 +33,9 @@ class FakeDesktop:
 
     def run(self, argv, **kwargs):
         self.calls.append(argv)
+        self.timeouts.append(kwargs.get("timeout"))
+        if self.fail_on == argv:
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
         stdout = b""
         if argv == ["wl-copy", "--help"]:
             stdout = b"  -o, --paste-once\n" + (b"  --sensitive  Hint\n" if self.sensitive else b"")
@@ -152,3 +156,18 @@ def test_flag_support_checked_once():
     sel.convert_if_selected()
     sel.convert_if_selected()
     assert desktop.calls.count(["wl-copy", "--help"]) == 1
+
+
+def test_every_clipboard_call_has_timeout():
+    desktop = FakeDesktop(b"user data", selected=b"ghbdtn")
+    selection(desktop).convert_if_selected()
+    desktop2 = FakeDesktop(b"", selected=None)
+    selection(desktop2).convert_if_selected()
+    assert set(desktop.timeouts) | set(desktop2.timeouts) == {2}
+
+
+def test_clipboard_timeout_is_error_and_restores():
+    desktop = FakeDesktop(b"user data", selected=b"ghbdtn", fail_on=["wl-paste", "--no-newline"])
+    with pytest.raises(subprocess.TimeoutExpired):
+        selection(desktop).convert_if_selected()
+    assert desktop.pasted == []

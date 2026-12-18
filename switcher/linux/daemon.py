@@ -142,6 +142,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def main(fd: int) -> None:
+    os.set_inheritable(fd, False)  # busctl, wl-copy и прочие дети конец сокета не получают
     logging.basicConfig(
         level=logging.DEBUG if os.environ.get("SWITCHER_DEBUG") else logging.INFO,
         format="switcher-daemon: %(levelname)s %(message)s",

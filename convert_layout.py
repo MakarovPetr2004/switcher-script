@@ -76,6 +76,8 @@ def result_language(text: str) -> str:
     return "ru" if cyrillic > latin else "us"
 
 
+TIMEOUT = 2  # секунды на любой внешний процесс; TimeoutExpired — обычная ошибка
+
 # Ctrl+C / Ctrl+V через ydotool: 29=ctrl, 46=c, 47=v
 COPY_KEYS = ["ydotool", "key", "29:1", "46:1", "46:0", "29:0"]
 PASTE_KEYS = ["ydotool", "key", "29:1", "47:1", "47:0", "29:0"]
@@ -83,7 +85,7 @@ PASTE_KEYS = ["ydotool", "key", "29:1", "47:1", "47:0", "29:0"]
 
 def read_clipboard(run) -> bytes:
     """Содержимое буфера байтами: там может быть не текст (PNG после скриншота)."""
-    return run(["wl-paste", "--no-newline"], capture_output=True).stdout
+    return run(["wl-paste", "--no-newline"], capture_output=True, timeout=TIMEOUT).stdout
 
 
 def decode_text(raw: bytes) -> str | None:
@@ -99,15 +101,15 @@ def decode_text(raw: bytes) -> str | None:
 
 
 def write_clipboard(data: bytes, run) -> None:
-    run(["wl-copy"], input=data)
+    run(["wl-copy"], input=data, timeout=TIMEOUT)
 
 
 def press_copy(run) -> None:
-    run(COPY_KEYS)
+    run(COPY_KEYS, timeout=TIMEOUT)
 
 
 def press_paste(run) -> None:
-    run(PASTE_KEYS)
+    run(PASTE_KEYS, timeout=TIMEOUT)
 
 
 def clipboard_flow(direction: str | None = None, dry_run: bool = False) -> None:

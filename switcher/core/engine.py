@@ -75,6 +75,9 @@ class Engine:
         elif isinstance(ev, FocusChanged):
             self._mode = self._rules.mode_for(ev.app_class, ev.fullscreen)
             self._taps.reset()
+            # отпускание могло уйти мимо (экран блокировки, захват ввода): не держать залипшими
+            self._shift_held.clear()
+            self._combo_held.clear()
             self._reset_word()
         elif isinstance(ev, Click):
             self._taps.feed(ev)
