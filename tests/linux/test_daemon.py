@@ -1,0 +1,182 @@
+import logging
+import os
+from pathlib import Path
+
+from switcher.core.events import Act, Click, Key
+from switcher.linux import daemon
+
+
+class FakeLibc:
+    def __init__(self, result=0):
+        self.calls = []
+        self.result = result
+
+    def prctl(self, *args):
+        self.calls.append(args)
+        return self.result
+
+
+def test_disable_core_dumps_calls_prctl():
+    libc = FakeLibc()
+    daemon.disable_core_dumps(libc)
+    assert libc.calls == [(4, 0)]
+
+
+def test_disable_core_dumps_failure_raises():
+    import pytest
+    with pytest.raises(OSError):
+        daemon.disable_core_dumps(FakeLibc(result=-1))
+
+
+def test_paths_from_home():
+    apps, exceptions, state = daemon.paths(Path("/home/u"))
+    assert apps == Path("/home/u/.config/switcher/apps.toml")
+    assert exceptions == Path("/home/u/.local/share/switcher/exceptions.txt")
+    assert state == Path("/home/u/.local/share/switcher/state.json")
+
+
+def pump(handle):
+    r, w = os.pipe()
+    eof = []
+    p = daemon.FdPump(r, handle, on_eof=lambda: eof.append(True), clock=lambda: 1.0)
+    return p, r, w, eof
+
+
+def test_pump_decodes_lines_in_order_and_skips_garbage():
+    events = []
+    p, r, w, eof = pump(events.append)
+    os.write(w, b"K 34 1\nbad\nK 34 0\nC\n")
+    p.on_readable()
+    assert events == [Key("KeyG", Act.DOWN, 1.0), Key("KeyG", Act.UP, 1.0), Click(1.0)]
+    assert eof == []
+    os.close(w)
+    os.close(r)
+
+
+def test_pump_joins_split_lines():
+    events = []
+    p, r, w, _ = pump(events.append)
+    os.write(w, b"K 3")
+    p.on_readable()
+    assert events == []
+    os.write(w, b"4 1\n")
+    p.on_readable()
+    assert events == [Key("KeyG", Act.DOWN, 1.0)]
+    os.close(w)
+    os.close(r)
+
+
+def test_pump_eof_calls_on_eof():
+    p, r, w, eof = pump(lambda ev: None)
+    os.close(w)
+    p.on_readable()
+    assert eof == [True]
+    os.close(r)
+
+
+def test_pump_drops_overlong_line():
+    events = []
+    p, r, w, _ = pump(events.append)
+    os.write(w, b"K" * 10000)
+    p.on_readable()
+    os.write(w, b"\nK 34 1\n")
+    p.on_readable()
+    assert events == [Key("KeyG", Act.DOWN, 1.0)]
+    os.close(w)
+    os.close(r)
+
+
+def test_guarded_handle_never_raises_and_never_logs_key(caplog):
+    def boom(ev):
+        raise KeyError(ev.code)
+
+    handle = daemon.guarded(boom)
+    with caplog.at_level(logging.DEBUG):
+        handle(Key("KeyQ", Act.DOWN, 1.0))
+    assert "KeyError" in caplog.text
+    assert "KeyQ" not in caplog.text
+
+
+def test_serve_end_to_end_on_private_bus(bus_address, monkeypatch, tmp_path):
+    """Сборка демона целиком: сервис на шине, события из fd, выход по EOF.
+
+    KDE, ydotool и hunspell подменены: живую сессию не трогаем.
+    """
+    import asyncio
+
+    from dbus_fast.aio import MessageBus
+
+    from switcher.linux import emitter, hunspell, kde, selection
+
+    class FakeLayouts:
+        def __init__(self):
+            self.layout = "us"
+
+        def current(self):
+            return self.layout
+
+        def set(self, code):
+            self.layout = code
+
+        def on_layout_changed(self, index):
+            return None
+
+        def on_layout_list_changed(self):
+            pass
+
+    typed = []
+
+    class FakeEmitter:
+        def backspace(self, n):
+            typed.append(("bs", n))
+
+        def type_strokes(self, strokes):
+            typed.append(("type", len(strokes)))
+
+    class Dict:
+        def __init__(self, words):
+            self.words = words
+
+        def check(self, word):
+            return word.lower() in self.words
+
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", bus_address)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(kde, "KdeLayouts", FakeLayouts)
+    monkeypatch.setattr(emitter, "YdotoolEmitter", FakeEmitter)
+    monkeypatch.setattr(selection, "ClipboardSelection", lambda: None)
+    monkeypatch.setattr(hunspell, "load_dictionaries",
+                        lambda: {"us": Dict({"hello"}), "ru": Dict({"привет"})})
+
+    r, w = os.pipe()
+
+    async def scenario():
+        server = asyncio.create_task(daemon.serve(r))
+        client = await MessageBus(bus_address=bus_address).connect()
+        for _ in range(100):
+            try:
+                intro = await client.introspect(kde.SERVICE_NAME, kde.SERVICE_PATH)
+                break
+            except Exception:
+                await asyncio.sleep(0.02)
+        iface = client.get_proxy_object(kde.SERVICE_NAME, kde.SERVICE_PATH, intro) \
+            .get_interface(kde.SERVICE_NAME)
+        await iface.call_active_window("org.telegram.desktop")  # режим auto
+        # ghbdtn + пробел в us -> исправление в «привет»
+        for code in (34, 35, 48, 32, 20, 49, 57):
+            os.write(w, b"K %d 1\nK %d 0\n" % (code, code))
+        for _ in range(100):
+            if typed:
+                break
+            await asyncio.sleep(0.02)
+        toggled = await iface.call_toggle_auto()
+        os.close(w)
+        await asyncio.wait_for(server, 5)
+        client.disconnect()
+        return toggled
+
+    toggled = asyncio.run(scenario())
+    os.close(r)
+    assert typed == [("bs", 7), ("type", 7)]
+    assert toggled is False
+    assert (tmp_path / ".local/share/switcher/state.json").exists()

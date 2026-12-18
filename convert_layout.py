@@ -76,34 +76,53 @@ def result_language(text: str) -> str:
     return "ru" if cyrillic > latin else "us"
 
 
+# Ctrl+C / Ctrl+V через ydotool: 29=ctrl, 46=c, 47=v
+COPY_KEYS = ["ydotool", "key", "29:1", "46:1", "46:0", "29:0"]
+PASTE_KEYS = ["ydotool", "key", "29:1", "47:1", "47:0", "29:0"]
+
+
+def read_clipboard(run) -> bytes:
+    """Содержимое буфера байтами: там может быть не текст (PNG после скриншота)."""
+    return run(["wl-paste", "--no-newline"], capture_output=True).stdout
+
+
+def decode_text(raw: bytes) -> str | None:
+    """Текст буфера; None, если там не текст (картинка, файл и т.п.).
+
+    С text=True Python декодировал бы вывод как UTF-8 и падал UnicodeDecodeError
+    на любом двоичном буфере — например, PNG начинается с байта 0x89.
+    """
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def write_clipboard(data: bytes, run) -> None:
+    run(["wl-copy"], input=data)
+
+
+def press_copy(run) -> None:
+    run(COPY_KEYS)
+
+
+def press_paste(run) -> None:
+    run(PASTE_KEYS)
+
+
 def clipboard_flow(direction: str | None = None, dry_run: bool = False) -> None:
     import subprocess, time
 
     copy_delay = float(os.environ.get("CONVERT_LAYOUT_COPY_DELAY", "0.15"))
     paste_delay = float(os.environ.get("CONVERT_LAYOUT_PASTE_DELAY", "0.05"))
+    run = subprocess.run  # берём при вызове: тесты подменяют subprocess.run
 
-    def paste_text() -> str | None:
-        """Текст из буфера; None, если там не текст (картинка, файл и т.п.).
+    old_clipboard = decode_text(read_clipboard(run))
 
-        Читаем байтами: с text=True Python декодирует вывод как UTF-8 и
-        падает UnicodeDecodeError на любом двоичном буфере — например,
-        сразу после скриншота (PNG начинается с байта 0x89).
-        """
-        raw = subprocess.run(
-            ["wl-paste", "--no-newline"], capture_output=True,
-        ).stdout
-        try:
-            return raw.decode("utf-8")
-        except UnicodeDecodeError:
-            return None
-
-    old_clipboard = paste_text()
-
-    # Ctrl+C через ydotool: 29=ctrl, 46=c
-    subprocess.run(["ydotool", "key", "29:1", "46:1", "46:0", "29:0"])
+    press_copy(run)
     time.sleep(copy_delay)
 
-    new_clipboard = paste_text()
+    new_clipboard = decode_text(read_clipboard(run))
 
     # Нечего конвертировать: выделен не текст либо выделения нет вовсе.
     if not new_clipboard:
@@ -114,19 +133,18 @@ def clipboard_flow(direction: str | None = None, dry_run: bool = False) -> None:
     if dry_run:
         sys.stdout.write(result)
         if old_clipboard is not None:
-            subprocess.run(["wl-copy"], input=old_clipboard, text=True)
+            write_clipboard(old_clipboard.encode(), run)
         return
 
-    subprocess.run(["wl-copy"], input=result, text=True)
+    write_clipboard(result.encode(), run)
     time.sleep(paste_delay)
 
-    # Ctrl+V через ydotool: 29=ctrl, 47=v
-    subprocess.run(["ydotool", "key", "29:1", "47:1", "47:0", "29:0"])
+    press_paste(run)
     time.sleep(0.1)
 
     # Картинку в буфер вернуть нечем — восстанавливаем только текст.
     if old_clipboard is not None:
-        subprocess.run(["wl-copy"], input=old_clipboard, text=True)
+        write_clipboard(old_clipboard.encode(), run)
 
     # Лениво: ядро будет импортировать таблицы отсюда и не должно тянуть Linux-код.
     from switcher.linux.kde_layout_cli import set_layout

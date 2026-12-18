@@ -1,0 +1,14 @@
+{
+    "KPlugin": {
+        "Id": "switcher-activewindow",
+        "Name": "Switcher: active window",
+        "Description": "Sends the active window class to the switcher daemon (net.local.Switcher)",
+        "Authors": [{"Name": "n1"}],
+        "License": "MIT",
+        "Version": "0.1",
+        "EnabledByDefault": false
+    },
+    "X-Plasma-API": "javascript",
+    "X-Plasma-MainScript": "code/main.js",
+    "KPackageStructure": "KWin/Script"
+}
