@@ -1,0 +1,103 @@
+"""Детектор набора в неверной раскладке. Чистая логика: без словарей и ввода-вывода."""
+
+from collections.abc import Container, Mapping, Sequence
+from dataclasses import dataclass
+
+from switcher.core.dictionary import Dictionary
+from switcher.core.keymap import Stroke, render
+
+MIN_LETTERS = 3
+MAX_LAYOUT_CHANGES = 2
+
+
+@dataclass(frozen=True)
+class TypedKey:
+    """Нажатая клавиша и раскладка, активная в этот момент."""
+
+    stroke: Stroke
+    layout: str
+
+
+@dataclass(frozen=True)
+class Fix:
+    """Переписать ключи word[start:] в раскладке target_layout (start=0 — всё слово)."""
+
+    start: int
+    target_layout: str
+
+
+def other(layout: str) -> str:
+    return "ru" if layout == "us" else "us"
+
+
+def _core(text: str) -> str:
+    """Текст без ведущих и хвостовых не-букв (в ru `,` `.` `;` `'` `[` `]` — буквы)."""
+    start, end = 0, len(text)
+    while start < end and not text[start].isalpha():
+        start += 1
+    while end > start and not text[end - 1].isalpha():
+        end -= 1
+    return text[start:end]
+
+
+def _letters(text: str) -> int:
+    return sum(c.isalpha() for c in text)
+
+
+def _as_typed(word: Sequence[TypedKey]) -> str:
+    return "".join(render([k.stroke], k.layout) for k in word)
+
+
+def _skip_as_typed(text: str, exceptions: Container[str]) -> bool:
+    """Слова, которые не исправляем, судя по тому, как они набраны."""
+    if any(c.isdigit() for c in text):
+        return True
+    if "@" in text or "://" in text or "www." in text:
+        return True
+    letters = [c for c in text if c.isalpha()]
+    if len(letters) >= 2 and all(c.isupper() for c in letters):
+        return True
+    # exceptions хранит слова в нижнем регистре; сопоставление без учёта регистра
+    return _core(text).lower() in exceptions
+
+
+def decide(
+    word: Sequence[TypedKey],
+    dicts: Mapping[str, Dictionary],
+    exceptions: Container[str],
+) -> Fix | None:
+    """Что исправить в слове; None — оставить как есть.
+
+    exceptions — контейнер слов в нижнем регистре (вызывающий хранит их так).
+    """
+    if not word:
+        return None
+    as_typed = _as_typed(word)
+    if _skip_as_typed(as_typed, exceptions):
+        return None
+
+    first = word[0].layout
+    changes = sum(a.layout != b.layout for a, b in zip(word, word[1:]))
+    if changes > MAX_LAYOUT_CHANGES:
+        return None
+
+    strokes = [k.stroke for k in word]
+    if changes == 0:
+        # однородное слово: проверяем «как набрано» против «как было бы в другой раскладке»
+        target = other(first)
+        typed_core = _core(as_typed)
+        candidate = _core(render(strokes, target))
+        if _letters(candidate) < MIN_LETTERS or not typed_core:
+            return None
+        if dicts[first].check(typed_core) or not dicts[target].check(candidate):
+            return None
+        return Fix(0, target)
+
+    # смешанное слово: приводим всё к раскладке первой клавиши
+    start = next(i for i, k in enumerate(word) if k.layout != first)
+    candidate = _core(render(strokes, first))
+    if _letters(candidate) < MIN_LETTERS:
+        return None
+    if dicts[first].check(_core(as_typed)) or not dicts[first].check(candidate):
+        return None
+    return Fix(start, first)
