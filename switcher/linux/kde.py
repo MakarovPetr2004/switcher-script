@@ -81,6 +81,8 @@ class KdeLayouts:
 
     def on_layout_list_changed(self) -> None:
         self._codes = cli.layout_codes(run=self._run)
+        # индексы сдвинулись: кэш текущего индекса устарел, иначе set() ошибочно пропустит
+        self._index = cli.current_index(run=self._run)
         self._pending.clear()
 
 

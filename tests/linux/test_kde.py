@@ -212,3 +212,14 @@ def test_watch_layouts_on_bus(bus_address):
         return events
 
     assert asyncio.run(scenario()) == [LayoutChanged("us"), LayoutChanged("ru")]
+
+
+def test_reordered_list_refreshes_current_index():
+    # us текущая (индекс 0); список меняет порядок — us теперь индекс 1
+    busctl = FakeBusctl(codes=("us", "ru"), current=0)
+    kde, _ = layouts(busctl)
+    busctl.codes = ["ru", "us"]
+    busctl.current = 1
+    kde.on_layout_list_changed()
+    kde.set("ru")
+    assert busctl.set_calls()[-1][-3:] == ["setLayout", "u", "0"]
