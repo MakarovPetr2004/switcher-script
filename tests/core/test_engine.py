@@ -536,3 +536,62 @@ def test_focus_change_forgets_held_shift(tmp_path):
     h.engine.handle(FocusChanged("org.telegram.desktop"))
     h.type(GHBDTN + ["Space"])
     assert h.port.calls == AUTOFIX  # без Shift: строчные
+
+
+def test_single_tap_disabled(tmp_path):
+    h = Harness(tmp_path)
+    h.engine.set_single_shift(False)
+    h.single_tap()
+    h.type(["KeyA"])
+    h.single_tap()
+    assert h.port.calls == []
+
+
+def test_double_tap_with_single_disabled(tmp_path):
+    h = Harness(tmp_path)
+    h.engine.set_single_shift(False)
+    h.type(GHBDTN)
+    h.double_tap()
+    # первый тап раскладку не трогал — откатывать нечего; set только для целевой
+    assert h.port.calls == [("set", "ru"), ("replace", (), 6, strokes(GHBDTN))]
+
+
+def test_double_tap_undo_with_single_disabled(tmp_path):
+    h = Harness(tmp_path)
+    h.engine.set_single_shift(False)
+    h.type(GHBDTN + ["Space"])
+    h.double_tap()
+    assert h.port.calls[2:] == [("set", "us"), ("replace", LEFT, 6, strokes(GHBDTN) + RIGHT)]
+    assert "ghbdtn" in h.exceptions
+
+
+def test_reload_rules_applies_to_current_window(tmp_path):
+    h = Harness(tmp_path, app="x")  # неизвестная программа — auto
+    h.engine.reload_rules(AppRules({**DEFAULT_APPS, "x": Mode.MANUAL}, dict(DEFAULT_PREFIXES)))
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == []
+    h.engine.reload_rules(AppRules(dict(DEFAULT_APPS), dict(DEFAULT_PREFIXES)))
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == AUTOFIX
+
+
+def test_reload_rules_keeps_fullscreen(tmp_path):
+    h = Harness(tmp_path)
+    h.engine.handle(FocusChanged("game", fullscreen=True))
+    h.engine.reload_rules(AppRules(dict(DEFAULT_APPS), dict(DEFAULT_PREFIXES)))
+    h.single_tap()
+    assert h.port.calls == []  # полноэкранное неизвестное окно по-прежнему off
+
+
+def test_state(tmp_path):
+    h = Harness(tmp_path)
+    assert h.engine.state() == (True, True)
+    h.engine.set_auto(False)
+    assert h.engine.state() == (False, True)
+    h.engine.set_single_shift(False)
+    assert h.engine.state() == (False, False)
+    assert StateStore(tmp_path / "state.json").single_shift is False
+    h.engine.set_auto(True)
+    assert h.engine.state() == (True, False)
+    assert h.engine.toggle_auto() is False
+    assert h.engine.state() == (False, False)

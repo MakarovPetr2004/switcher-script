@@ -59,9 +59,12 @@ class Engine:
 
         self._tracker = WordTracker()
         self._taps = TapDetector()
-        self._mode = rules.mode_for("")  # окно ещё не известно — режим неизвестной программы
+        self._focus = FocusChanged("")  # окно ещё не известно — пустой класс
+        self._mode = rules.mode_for("")
         self._layout = layouts.current()
         self._layout_before_tap = self._layout
+        # первый тап двойного переключил раскладку (Single Shift мог быть выключен)
+        self._tap_switched = False
         self._shift_held: set[str] = set()
         self._combo_held: set[str] = set()
         # свежее автоисправление: после него не было других клавиш (для отката двойным тапом)
@@ -74,10 +77,26 @@ class Engine:
         self._state.set_auto(enabled)
         return enabled
 
+    def set_auto(self, enabled: bool) -> None:
+        self._state.set_auto(enabled)
+
+    def set_single_shift(self, enabled: bool) -> None:
+        self._state.set_single_shift(enabled)
+
+    def state(self) -> tuple[bool, bool]:
+        """(автоисправление, переключение одиночным Shift)."""
+        return self._state.auto_enabled, self._state.single_shift
+
+    def reload_rules(self, rules: AppRules) -> None:
+        """Новые правила программ; режим сразу пересчитывается для текущего окна."""
+        self._rules = rules
+        self._mode = rules.mode_for(self._focus.app_class, self._focus.fullscreen)
+
     def handle(self, ev: Key | Click | LayoutChanged | FocusChanged) -> None:
         if isinstance(ev, LayoutChanged):
             self._layout = ev.layout
         elif isinstance(ev, FocusChanged):
+            self._focus = ev
             self._mode = self._rules.mode_for(ev.app_class, ev.fullscreen)
             self._taps.reset()
             # отпускание могло уйти мимо (экран блокировки, захват ввода): не держать залипшими
@@ -160,15 +179,18 @@ class Engine:
         self._layout = code
 
     def _single_tap(self) -> None:
-        if self._mode is Mode.OFF:
+        self._tap_switched = False
+        if self._mode is Mode.OFF or not self._state.single_shift:
             return
         self._layout_before_tap = self._layout
         self._set_layout(other(self._layout))
+        self._tap_switched = True
 
     def _double_tap(self) -> None:
         if self._mode is Mode.OFF:
             return
-        self._set_layout(self._layout_before_tap)  # отменить первый тап
+        if self._tap_switched:
+            self._set_layout(self._layout_before_tap)  # отменить первый тап
         # порядок: откат свежего автоисправления; слово из трекера — без буфера обмена
         # (Ctrl+C без выделения в редакторах копирует строку, в терминалах — прерывание);
         # выделение — только когда слова под курсором трекер не знает

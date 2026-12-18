@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from switcher.core.store import ExceptionStore, StateStore
 
 
@@ -37,7 +39,7 @@ def test_state_persists_false(tmp_path: Path):
     store.set_auto(False)
     assert store.auto_enabled is False
     assert StateStore(path).auto_enabled is False
-    assert json.loads(path.read_text()) == {"auto": False}
+    assert json.loads(path.read_text()) == {"auto": False, "single_shift": True}
     assert [p.name for p in path.parent.iterdir()] == ["state.json"]  # temp не остаётся
 
 
@@ -77,3 +79,74 @@ def test_state_file_and_dir_private(tmp_path: Path):
     StateStore(path).set_auto(False)
     assert path.stat().st_mode & 0o777 == 0o600
     assert path.parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_single_shift_default_true(tmp_path: Path):
+    assert StateStore(tmp_path / "state.json").single_shift is True
+
+
+def test_set_single_shift_keeps_auto(tmp_path: Path):
+    path = tmp_path / "state.json"
+    store = StateStore(path)
+    store.set_auto(False)
+    store.set_single_shift(False)
+    assert store.auto_enabled is False
+    assert store.single_shift is False
+    assert json.loads(path.read_text()) == {"auto": False, "single_shift": False}
+    store.set_auto(True)
+    assert StateStore(path).single_shift is False  # запись auto сохраняет второй ключ
+    assert [p.name for p in path.parent.iterdir()] == ["state.json"]
+
+
+def test_old_state_file(tmp_path: Path):
+    path = tmp_path / "state.json"
+    path.write_text('{"auto": false}')
+    store = StateStore(path)
+    assert store.auto_enabled is False
+    assert store.single_shift is True
+
+
+def test_words_add_normalizes(tmp_path: Path):
+    store = ExceptionStore(tmp_path / "e.txt")
+    store.add("  Ghbdtn ")
+    assert store.words() == ["ghbdtn"]
+
+
+def test_words_ignore_empty_and_dup(tmp_path: Path):
+    path = tmp_path / "e.txt"
+    store = ExceptionStore(path)
+    store.add("b")
+    store.add("a")
+    store.add("   ")
+    store.add("")
+    store.add("B")
+    assert store.words() == ["a", "b"]
+    assert path.read_text() == "a\nb\n"
+
+
+def test_words_reject_inner_space(tmp_path: Path):
+    path = tmp_path / "e.txt"
+    store = ExceptionStore(path)
+    with pytest.raises(ValueError):
+        store.add("a b")
+    with pytest.raises(ValueError):
+        store.add("a\tb")
+    assert not path.exists()
+
+
+def test_words_missing_file_empty(tmp_path: Path):
+    assert ExceptionStore(tmp_path / "нет.txt").words() == []
+
+
+def test_remove_word_keeps_others(tmp_path: Path):
+    path = tmp_path / "data" / "e.txt"
+    path.parent.mkdir()
+    path.write_text("Привет\nghbdtn\n\nslovo\n")  # строки, добавленные руками
+    store = ExceptionStore(path)
+    store.remove(" GHBDTN ")
+    assert store.words() == ["slovo", "привет"]
+    assert "ghbdtn" not in store
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert [p.name for p in path.parent.iterdir()] == ["e.txt"]  # temp не остаётся
+    store.remove("нет-такого")
+    assert store.words() == ["slovo", "привет"]

@@ -13,8 +13,22 @@ def _private_dir(path: Path) -> None:
     os.chmod(path, 0o700)
 
 
+def _atomic_write(path: Path, text: str) -> None:
+    """Атомарная запись: временный файл (mkstemp — 0600) в том же каталоге + os.replace."""
+    _private_dir(path.parent)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            file.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 class ExceptionStore:
-    """Слова, которые не исправляем. Одно слово в строке, в нижнем регистре, без контекста."""
+    """Слова, которые не исправляем. Одно слово в строке, в нижнем регистре, без контекста.
+    Файл перечитывается при каждой проверке: правки из окна и самообучения видны сразу."""
 
     def __init__(self, path: Path) -> None:
         self._path = path
@@ -26,44 +40,68 @@ class ExceptionStore:
             return set()
         return {line.strip().lower() for line in text.splitlines() if line.strip()}
 
+    def _save(self, words: set[str]) -> None:
+        _atomic_write(self._path, "".join(word + "\n" for word in sorted(words)))
+
     def __contains__(self, word: str) -> bool:
         return word.strip().lower() in self._words()
 
+    def words(self) -> list[str]:
+        return sorted(self._words())
+
     def add(self, word: str) -> None:
+        """Пустое и уже известное слово — без записи; пробельный символ внутри — ValueError."""
         word = word.strip().lower()
-        if not word or word in self._words():
+        if not word:
             return
-        _private_dir(self._path.parent)
-        fd = os.open(self._path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        os.fchmod(fd, 0o600)  # файл мог остаться от прежней версии с правами 644
-        with os.fdopen(fd, "a", encoding="utf-8") as file:
-            file.write(word + "\n")
+        if any(char.isspace() for char in word):
+            raise ValueError(f"исключение — одно слово без пробелов: {word!r}")
+        words = self._words()
+        if word in words:
+            return
+        self._save(words | {word})
+
+    def remove(self, word: str) -> None:
+        word = word.strip().lower()
+        words = self._words()
+        if word not in words:
+            return
+        self._save(words - {word})
 
 
 class StateStore:
-    """Состояние в JSON {"auto": bool}. Битый или нечитаемый файл — умолчание (True)."""
+    """Состояние в JSON {"auto": bool, "single_shift": bool}. Битый или нечитаемый файл,
+    отсутствующий или нелогический ключ — умолчание (True). Запись сохраняет другой ключ."""
 
     def __init__(self, path: Path) -> None:
         self._path = path
 
-    @property
-    def auto_enabled(self) -> bool:
+    def _read(self) -> tuple[bool, bool]:
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return True
-        if isinstance(data, dict) and isinstance(data.get("auto"), bool):
-            return data["auto"]
-        return True
+            return True, True
+        if not isinstance(data, dict):
+            return True, True
+        auto, single = data.get("auto"), data.get("single_shift")
+        return (
+            auto if isinstance(auto, bool) else True,
+            single if isinstance(single, bool) else True,
+        )
+
+    def _write(self, auto: bool, single_shift: bool) -> None:
+        _atomic_write(self._path, json.dumps({"auto": auto, "single_shift": single_shift}))
+
+    @property
+    def auto_enabled(self) -> bool:
+        return self._read()[0]
+
+    @property
+    def single_shift(self) -> bool:
+        return self._read()[1]
 
     def set_auto(self, enabled: bool) -> None:
-        """Атомарная запись: временный файл (mkstemp — 0600) в том же каталоге + os.replace."""
-        _private_dir(self._path.parent)
-        fd, tmp = tempfile.mkstemp(dir=self._path.parent, prefix=".state-")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as file:
-                json.dump({"auto": enabled}, file)
-            os.replace(tmp, self._path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        self._write(enabled, self.single_shift)
+
+    def set_single_shift(self, enabled: bool) -> None:
+        self._write(self.auto_enabled, enabled)
