@@ -17,6 +17,7 @@ package-mode = false
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.0"
 evdev = "^2.0.0"
+pyqt6 = "^6.12.1"
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]
