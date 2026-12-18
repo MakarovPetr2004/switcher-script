@@ -75,3 +75,8 @@ def test_relative_xdg_config_home_is_ignored(tmp_path, monkeypatch):
     set_enabled(True, tmp_path, EXEC)
     assert _file(tmp_path).is_file()
     assert not (tmp_path / "rel").exists()
+
+
+def test_desktop_file_name(tmp_path):
+    set_enabled(True, tmp_path, EXEC)
+    assert "Name=MSwitcher\n" in _file(tmp_path).read_text(encoding="utf-8")

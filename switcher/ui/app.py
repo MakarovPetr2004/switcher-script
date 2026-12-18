@@ -12,6 +12,7 @@ from pathlib import Path
 from PyQt6.QtCore import QLockFile
 from PyQt6.QtWidgets import QApplication
 
+from switcher import APP_NAME
 from switcher.core.paths import paths
 from switcher.core.program_exceptions import ProgramExceptions
 from switcher.core.store import ExceptionStore
@@ -55,7 +56,7 @@ def main() -> int:
     sys.excepthook = _log_exception
     try:
         app = QApplication.instance() or QApplication(sys.argv)
-        app.setApplicationName("Switcher")
+        app.setApplicationName(APP_NAME)
         app.setDesktopFileName(AUTOSTART_ID)
         app.setQuitOnLastWindowClosed(False)
 

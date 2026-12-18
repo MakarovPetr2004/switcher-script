@@ -1,5 +1,6 @@
 """Файлы установки: точки входа, unit, dry-run Makefile."""
 
+import json
 import re
 import runpy
 import shutil
@@ -76,9 +77,17 @@ def test_tray_desktop_matches_app():
     assert f"Exec={EXEC_LINE}" in lines
     assert "Exec=/usr/bin/python3 -I /usr/local/lib/switcher/switcher_tray.py" in lines
     assert "Icon=input-keyboard" in lines
-    assert "Name=Switcher" in lines
+    assert "Name=MSwitcher" in lines
     assert "Type=Application" in lines
     assert "X-KDE-autostart-after=panel" in lines
+
+
+def test_visible_names():
+    assert "Description=MSwitcher:" in (INSTALL / "switcher-inputd.service").read_text()
+    meta = json.loads((INSTALL.parent / "kwin/switcher-activewindow/metadata.json").read_text())
+    assert meta["KPlugin"]["Name"] == "MSwitcher: active window"
+    assert meta["KPlugin"]["Id"] == "switcher-activewindow"
+    assert meta["KPlugin"]["Version"] == "0.4"
 
 
 # --- Makefile (только dry run) ---

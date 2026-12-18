@@ -1,11 +1,11 @@
 {
     "KPlugin": {
         "Id": "switcher-activewindow",
-        "Name": "Switcher: active window",
+        "Name": "MSwitcher: active window",
         "Description": "Sends the active window class and fullscreen state to the switcher daemon (net.local.Switcher)",
         "Authors": [{"Name": "n1"}],
         "License": "MIT",
-        "Version": "0.3",
+        "Version": "0.4",
         "EnabledByDefault": false
     },
     "X-Plasma-API": "javascript",

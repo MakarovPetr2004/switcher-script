@@ -5,11 +5,12 @@ from pathlib import Path
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon, QWidget
 
+from switcher import APP_NAME
 from switcher.ui import autostart
 from switcher.ui.control import Control, State
 from switcher.ui.icon import render_icon
 
-TITLE = "Switcher"
+TITLE = APP_NAME
 
 
 def present(window: QWidget) -> None:

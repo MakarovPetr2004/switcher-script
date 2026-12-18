@@ -43,7 +43,7 @@ def set_enabled(enabled: bool, home: Path, exec_line: str) -> None:
     text = (
         f"[{_SECTION}]\n"
         "Type=Application\n"
-        "Name=Switcher\n"
+        "Name=MSwitcher\n"
         "Comment=Автопереключатель раскладки\n"
         f"Exec={exec_line}\n"
         "Icon=input-keyboard\n"

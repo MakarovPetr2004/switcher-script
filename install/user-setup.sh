@@ -165,7 +165,7 @@ install_all() {
     edit_caps_option remove
     start_tray
 
-    echo "Готово: скрипт KWin $SCRIPT_ID включён, трей Switcher в автозапуске и (пере)запущен."
+    echo "Готово: скрипт KWin $SCRIPT_ID включён, трей MSwitcher в автозапуске и (пере)запущен."
     echo "Pause и Ctrl+Pause убраны (бэкап: $BACKUP), Caps Lock — обычный."
 }
 

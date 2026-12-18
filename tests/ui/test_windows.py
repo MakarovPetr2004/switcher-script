@@ -129,7 +129,7 @@ def test_settings_unavailable_disables_toggles(qapp, tmp_path):
 def test_settings_texts_version_and_buttons(qapp, tmp_path):
     opened = []
     window = SettingsWindow(FakeControl(), tmp_path, EXEC, open_exceptions=lambda: opened.append(1))
-    assert window.windowTitle() == "Switcher"
+    assert window.windowTitle() == "MSwitcher"
     assert window.auto_box.text() == "Автопереключение"
     assert window.single_shift_box.text() == "Single Shift"
     hints = window.hint_label.text()
@@ -323,6 +323,11 @@ def test_tray_menu_and_icon_follow_state(qapp, tmp_path):
     assert _image(tray.icon()) == _image(render_icon("us", True, True))
     control.push(State(available=True, auto=False, single_shift=False, layout="ru"))
     assert _image(tray.icon()) == _image(render_icon("ru", False, True))
+
+
+def test_tray_tooltip_uses_app_name(qapp, tmp_path):
+    tray, _, _ = _tray(FakeControl(), tmp_path)
+    assert tray.toolTip() == "MSwitcher: Автопереключение включено"
 
 
 def test_tray_menu_rereads_state_and_autostart(qapp, tmp_path):

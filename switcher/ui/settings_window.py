@@ -8,10 +8,11 @@ from PyQt6.QtWidgets import (
 )
 
 import switcher
+from switcher import APP_NAME
 from switcher.ui import autostart
 from switcher.ui.control import Control, State
 
-TITLE = "Switcher"
+TITLE = APP_NAME
 
 
 class SettingsWindow(QWidget):

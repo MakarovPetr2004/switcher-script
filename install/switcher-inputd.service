@@ -1,5 +1,5 @@
 [Unit]
-Description=Switcher: чтение клавиатуры для автопереключения раскладки
+Description=MSwitcher: чтение клавиатуры для автопереключения раскладки
 After=systemd-udevd.service
 
 [Service]

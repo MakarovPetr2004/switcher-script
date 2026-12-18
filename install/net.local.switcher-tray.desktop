@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Switcher
+Name=MSwitcher
 Comment=Автопереключатель раскладки
 Exec=/usr/bin/python3 -I /usr/local/lib/switcher/switcher_tray.py
 Icon=input-keyboard

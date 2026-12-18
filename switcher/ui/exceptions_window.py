@@ -8,13 +8,14 @@ from PyQt6.QtWidgets import (
     QPushButton, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from switcher import APP_NAME
 from switcher.core.program_exceptions import ProgramExceptions
 from switcher.core.store import ExceptionStore
 from switcher.ui.app_picker import AppPicker, app_icon
 from switcher.ui.control import Control
 from switcher.ui.linux.catalog import AppEntry, entry_for_class, installed_apps
 
-TITLE = "Switcher"
+TITLE = APP_NAME
 _CLASS = Qt.ItemDataRole.UserRole  # класс окна (или "<префикс>*") у строки программы
 
 
