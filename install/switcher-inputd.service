@@ -1,0 +1,15 @@
+[Unit]
+Description=Switcher: чтение клавиатуры для автопереключения раскладки
+After=systemd-udevd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/local/lib/switcher/switcher_inputd.py
+Restart=on-failure
+RestartSec=2
+LimitCORE=0
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
