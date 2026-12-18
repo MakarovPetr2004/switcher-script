@@ -65,6 +65,11 @@ class RoundToggle(QAbstractButton):
 
     # --- состояние ---
 
+    def settle(self) -> None:
+        """Сразу нарисовать конечное состояние, без анимации (первый показ окна)."""
+        self.animation.stop()
+        self._set_progress(1.0 if self.isChecked() else 0.0)
+
     def _on_toggled(self, checked: bool) -> None:
         target = 1.0 if checked else 0.0
         self.animation.stop()

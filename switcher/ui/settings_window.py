@@ -3,16 +3,21 @@
 from collections.abc import Callable
 from pathlib import Path
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QCheckBox, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
 import switcher
 from switcher import APP_NAME
 from switcher.ui import autostart
 from switcher.ui.control import Control, State
+from switcher.ui.theme import LINE
+from switcher.ui.widgets import RoundToggle
 
 TITLE = APP_NAME
+WIDTH = 720
+HEADER_HEIGHT = 130
 
 
 class SettingsWindow(QWidget):
@@ -25,32 +30,58 @@ class SettingsWindow(QWidget):
         self._home = home
         self._exec_line = exec_line
         self.setWindowTitle(TITLE)
+        self.setFixedWidth(WIDTH)
 
+        self.header_label = QLabel(APP_NAME.upper())
+        self.header_label.setObjectName("header")
+        self.header_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.header_label.setFixedHeight(HEADER_HEIGHT)
         self.down_label = QLabel("Служба не работает")
-        self.down_label.setStyleSheet("color: #da4453; font-weight: bold;")
+        self.down_label.setObjectName("danger")
+        self.down_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.down_label.hide()
-        self.auto_box = QCheckBox("Автопереключение")
-        self.single_shift_box = QCheckBox("Single Shift")
-        self.hint_label = QLabel("Double Shift — исправить слово или выделение\n"
-                                 "Single Shift — поменять раскладку")
-        self.exceptions_button = QPushButton("Исключения")
-        self.autostart_box = QCheckBox("Автозапуск")
-        self.version_label = QLabel(f"версия {switcher.__version__}")
+        self.auto_box = RoundToggle("auto", "Автопереключение")
+        self.single_shift_box = RoundToggle("shift", "Single Shift")
+        self.autostart_box = RoundToggle("power", "Автозапуск")
+        self.hint_label = QLabel("<b>Double Shift</b> — исправить слово или выделение<br>"
+                                 "<b>Single Shift</b> — поменять раскладку клавиатуры")
+        self.hint_label.setTextFormat(Qt.TextFormat.RichText)
+        self.hint_label.setStyleSheet("font-size: 12pt; line-height: 150%;")
+        line = QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet(f"background: {LINE};")
+        self.version_label = QLabel(f"ВЕРСИЯ {switcher.__version__}")
+        self.version_label.setObjectName("muted")
+        self.version_label.setStyleSheet("font-weight: bold; font-size: 10pt;")
+        self.exceptions_button = QPushButton("ИСКЛЮЧЕНИЯ")
+        self.exceptions_button.setObjectName("link")
+        self.exceptions_button.setFlat(True)
+        self.exceptions_button.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        toggles = QGridLayout()
-        toggles.addWidget(self.auto_box, 0, 0)
-        toggles.addWidget(self.single_shift_box, 0, 1)
-        bottom = QHBoxLayout()
-        bottom.addWidget(self.exceptions_button)
-        bottom.addStretch()
-        bottom.addWidget(self.autostart_box)
-        bottom.addStretch()
-        bottom.addWidget(self.version_label)
+        toggles = QHBoxLayout()
+        toggles.setContentsMargins(40, 30, 40, 10)
+        toggles.addStretch()
+        for toggle in (self.auto_box, self.single_shift_box, self.autostart_box):
+            toggles.addWidget(toggle)
+            toggles.addStretch()
+        hints = QVBoxLayout()
+        hints.setContentsMargins(110, 18, 40, 30)
+        hints.addWidget(self.hint_label)
+        footer = QHBoxLayout()
+        footer.setContentsMargins(28, 12, 22, 14)
+        footer.addWidget(self.version_label)
+        footer.addStretch()
+        footer.addWidget(self.exceptions_button)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self.header_label)
+        layout.addSpacing(16)
         layout.addWidget(self.down_label)
         layout.addLayout(toggles)
-        layout.addWidget(self.hint_label)
-        layout.addLayout(bottom)
+        layout.addLayout(hints)
+        layout.addWidget(line)
+        layout.addLayout(footer)
 
         # clicked, а не toggled: программная отметка из состояния не шлёт команду обратно
         self.auto_box.clicked.connect(control.set_auto)
@@ -66,6 +97,9 @@ class SettingsWindow(QWidget):
 
     def showEvent(self, event) -> None:
         self.refresh()
+        # при открытии окна кнопки сразу в конечном виде, без анимации
+        for toggle in (self.auto_box, self.single_shift_box, self.autostart_box):
+            toggle.settle()
         super().showEvent(event)
 
     def _apply(self, state: State) -> None:

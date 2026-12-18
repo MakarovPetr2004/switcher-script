@@ -104,3 +104,13 @@ def test_caption_fits(qapp):
 def test_unknown_kind(qapp):
     with pytest.raises(ValueError):
         RoundToggle("sound", "Звук")
+
+
+def test_settle_jumps_to_final_state(qapp):
+    t = RoundToggle("auto", "x")
+    t.show()
+    t.setChecked(True)
+    t.animation.setCurrentTime(40)
+    t.settle()
+    assert t.progress() == 1.0
+    assert t.animation.state() == t.animation.State.Stopped

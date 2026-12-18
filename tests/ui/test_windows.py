@@ -10,6 +10,7 @@ import pytest
 pytest.importorskip("PyQt6")
 
 from PyQt6.QtCore import QLockFile, Qt  # noqa: E402
+from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import QInputDialog, QMessageBox  # noqa: E402
 
 import switcher  # noqa: E402
@@ -132,12 +133,49 @@ def test_settings_texts_version_and_buttons(qapp, tmp_path):
     assert window.windowTitle() == "MSwitcher"
     assert window.auto_box.text() == "Автопереключение"
     assert window.single_shift_box.text() == "Single Shift"
+    assert window.header_label.text() == "MSWITCHER"
+    assert window.header_label.objectName() == "header"
+    assert window.header_label.height() == 130 or window.header_label.minimumHeight() == 130
     hints = window.hint_label.text()
-    assert "Double Shift — исправить слово или выделение" in hints
-    assert "Single Shift — поменять раскладку" in hints
-    assert switcher.__version__ in window.version_label.text()
+    assert "<b>Double Shift</b> — исправить слово или выделение" in hints
+    assert "<b>Single Shift</b> — поменять раскладку клавиатуры" in hints
+    assert window.version_label.text() == f"ВЕРСИЯ {switcher.__version__}"
+    assert window.version_label.objectName() == "muted"
+    assert window.exceptions_button.text() == "ИСКЛЮЧЕНИЯ"
+    assert window.exceptions_button.objectName() == "link"
+    assert window.down_label.objectName() == "danger"
+    assert window.minimumWidth() == window.maximumWidth() == 720
     window.exceptions_button.click()
     assert opened == [1]
+
+
+def test_settings_toggles_are_round(qapp, tmp_path):
+    window = SettingsWindow(FakeControl(), tmp_path, EXEC, open_exceptions=lambda: None)
+    assert [type(b).__name__ for b in (window.auto_box, window.single_shift_box,
+                                       window.autostart_box)] == ["RoundToggle"] * 3
+    assert window.autostart_box.text() == "Автозапуск"
+
+
+def test_settings_unavailable_click_does_not_call_control(qapp, tmp_path):  # Review Focus 1
+    control = FakeControl(State(available=False, auto=False, single_shift=False, layout=""))
+    window = SettingsWindow(control, tmp_path, EXEC, open_exceptions=lambda: None)
+    window.show()
+    try:
+        QTest.mouseClick(window.auto_box, Qt.MouseButton.LeftButton)
+        QTest.mouseClick(window.single_shift_box, Qt.MouseButton.LeftButton)
+        assert control.calls == []
+        assert not window.auto_box.isChecked()
+    finally:
+        window.close()
+
+
+def test_settings_first_show_has_no_animation(qapp, tmp_path):  # Review Focus 3
+    window = SettingsWindow(FakeControl(), tmp_path, EXEC, open_exceptions=lambda: None)
+    window.show()
+    try:
+        assert window.auto_box.isChecked() and window.auto_box.progress() == 1.0
+    finally:
+        window.close()
 
 
 def test_settings_autostart_checkbox(qapp, tmp_path):
