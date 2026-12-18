@@ -10,12 +10,12 @@ import logging
 import os
 import sys
 import time
-import traceback
 from collections.abc import Callable
 from pathlib import Path
 
 from switcher.core.engine import Engine
-from switcher.core.events import Click, FocusChanged, Key, LayoutChanged
+from switcher.core.events import FocusChanged
+from switcher.core.guard import Event, guarded
 from switcher.core.paths import paths
 from switcher.core.rules import AppRules
 from switcher.core.store import ExceptionStore, StateStore
@@ -25,23 +25,6 @@ from switcher.linux.wire import decode
 log = logging.getLogger("switcher")
 
 _MAX_LINE = 64  # строка протокола короче; длиннее — мусор, отбрасываем
-
-
-Event = Key | Click | LayoutChanged | FocusChanged
-
-
-def guarded(handle: Callable[[Event], None]) -> Callable[[Event], None]:
-    """Ошибка одного события не роняет демон. В лог — тип и стек без сообщения:
-    сообщение исключения может содержать код клавиши (KeyError, argv ydotool)."""
-
-    def wrapper(event: Event) -> None:
-        try:
-            handle(event)
-        except Exception as exc:
-            log.error("ошибка обработки события: %s\n%s", type(exc).__name__,
-                      "".join(traceback.format_tb(exc.__traceback__)))
-
-    return wrapper
 
 
 class FdPump:

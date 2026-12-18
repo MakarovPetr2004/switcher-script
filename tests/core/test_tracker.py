@@ -194,3 +194,26 @@ def test_manual_mark_dropped_when_word_erased():
     tr.feed_key("Backspace", False, "us")
     feed_all(tr, GHBDTN)  # новое слово на месте стёртого
     assert tr.feed_key("Space", False, "us").skip is False
+
+
+def test_mark_unknown_drops_word_and_marks_next_until_space():
+    tr = WordTracker()
+    feed_all(tr, GHBDTN + ["Space", "KeyA"])
+    tr.mark_unknown()
+    assert tr.word() == [] and tr.erased_since_end == 0
+    feed_all(tr, GHBDTN)
+    end = tr.feed_key("Space", False, "us")
+    assert end.skip is True
+    assert len(end.word) == 6  # прежние буквы в слово не вошли
+    feed_all(tr, GHBDTN)
+    assert tr.feed_key("Space", False, "us").skip is False
+
+
+def test_mark_unknown_clears_manual_mark():
+    tr = WordTracker()
+    feed_all(tr, GHBDTN)
+    tr.mark_manual()
+    tr.mark_unknown()
+    assert tr.feed_key("Space", False, "us") is None  # слова нет, пробел снимает и флаг
+    feed_all(tr, GHBDTN)
+    assert tr.feed_key("Space", False, "us").skip is False

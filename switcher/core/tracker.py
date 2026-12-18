@@ -16,7 +16,7 @@ _MODIFIERS = frozenset({
 @dataclass(frozen=True)
 class WordEnd:
     """Слово завершено пробелом. skip — не автоисправлять: человек сам перевёл его
-    двойным тапом или слева от него стёрто то, чего трекер не видел."""
+    двойным тапом или слева от него текст, которого трекер не знает."""
 
     word: list[TypedKey]
     skip: bool = False
@@ -30,9 +30,15 @@ class WordTracker:
         self.current: list[TypedKey] = []
         self.last_word: list[TypedKey] = []
         self.erased_since_end = 0
-        # флаги слов: сконвертировано вручную; слева неизвестный текст (Backspace за край)
+        # флаги слов: сконвертировано вручную; слева неизвестный текст (Backspace за край,
+        # потерянное место курсора)
         self._manual = self._last_manual = False
         self._unknown = self._last_unknown = False
+
+    def mark_unknown(self) -> None:
+        """Место курсора неизвестно: слово забыть, следующее до пробела не автоисправлять."""
+        self.reset()
+        self._unknown = True
 
     def mark_manual(self) -> None:
         """Слово под курсором человек перевёл сам: обратно его не автоисправлять."""

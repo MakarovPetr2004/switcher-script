@@ -1,12 +1,12 @@
 """Движок: события ввода -> действия через порты. Без ввода-вывода и платформенного кода."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from switcher.core.detector import TypedKey, as_typed_core, decide, other
 from switcher.core.dictionary import Dictionary
 from switcher.core.events import Act, Click, FocusChanged, Key, LayoutChanged
-from switcher.core.keymap import PRINTABLE_CODES, Stroke
+from switcher.core.keymap import PC_TABLE, PRINTABLE_CODES, KeyTable, Stroke
 from switcher.core.ports import Emitter, Layouts, Selection
 from switcher.core.rules import AppRules, Mode
 from switcher.core.store import ExceptionStore, StateStore
@@ -48,6 +48,8 @@ class Engine:
         rules: AppRules,
         exceptions: ExceptionStore,
         state: StateStore,
+        table: KeyTable = PC_TABLE,
+        may_edit: Callable[[], bool] = lambda: True,
     ) -> None:
         self._emitter = emitter
         self._layouts = layouts
@@ -56,6 +58,9 @@ class Engine:
         self._rules = rules
         self._exceptions = exceptions
         self._state = state
+        self._table = table
+        # можно ли начать правку сейчас: спрашиваем один раз на правку, до смены раскладки
+        self._may_edit = may_edit
 
         self._tracker = WordTracker()
         self._taps = TapDetector()
@@ -91,6 +96,16 @@ class Engine:
         """Новые правила программ; режим сразу пересчитывается для текущего окна."""
         self._rules = rules
         self._mode = rules.mode_for(self._focus.app_class, self._focus.fullscreen)
+
+    def set_table(self, table: KeyTable) -> None:
+        """Символы клавиш изменились (другой набор раскладок в системе)."""
+        self._table = table
+
+    def lose_position(self) -> None:
+        """Место курсора неизвестно: текущее слово не исправлять, свежее автоисправление
+        не откатывать (стёрли бы чужой текст). Следующее слово после пробела — как обычно."""
+        self._reset_word()
+        self._tracker.mark_unknown()
 
     def handle(self, ev: Key | Click | LayoutChanged | FocusChanged) -> None:
         if isinstance(ev, LayoutChanged):
@@ -156,12 +171,12 @@ class Engine:
         word = end.word
         if learn is not None and erased >= learn.rewritten + 1 and tuple(word) == learn.word:
             # исправленное слово стёрли и набрали заново как было — человек хотел именно его
-            self._exceptions.add(as_typed_core(word))
+            self._exceptions.add(as_typed_core(word, self._table))
             return
         if end.skip:
             return
-        fix = decide(word, self._dicts, self._exceptions)
-        if fix is None:
+        fix = decide(word, self._dicts, self._exceptions, self._table)
+        if fix is None or not self._may_edit():
             return
         # сначала раскладка: если переключить не удалось, слово на экране не тронуто
         self._set_layout(fix.target_layout)
@@ -195,12 +210,14 @@ class Engine:
         # (Ctrl+C без выделения в редакторах копирует строку, в терминалах — прерывание);
         # выделение — только когда слова под курсором трекер не знает
         if self._last_auto is not None:
-            self._undo_auto(self._last_auto)
+            if self._may_edit():
+                self._undo_auto(self._last_auto)
             return
         if self._tracker.word():
-            self._convert_last_word()
+            if self._may_edit():
+                self._convert_last_word()
             return
-        if self._mode in (Mode.AUTO, Mode.MANUAL):
+        if self._mode in (Mode.AUTO, Mode.MANUAL) and self._may_edit():
             language = self._selection.convert_if_selected()
             if language is not None:
                 self._set_layout(language)
@@ -227,7 +244,7 @@ class Engine:
         # не должен напечатать слово ещё раз
         self._last_auto = None
         self._learn = None
-        self._exceptions.add(as_typed_core(fix.word))
+        self._exceptions.add(as_typed_core(fix.word, self._table))
 
     def _convert_last_word(self) -> None:
         """Переписать слово под курсором: однородное — целиком в другую раскладку,

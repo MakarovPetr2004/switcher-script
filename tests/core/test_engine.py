@@ -2,7 +2,7 @@ import pytest
 
 from switcher.core.engine import Engine
 from switcher.core.events import Act, Click, FocusChanged, Key, LayoutChanged
-from switcher.core.keymap import Stroke
+from switcher.core.keymap import PC_TABLE, KeyTable, Stroke
 from switcher.core.rules import DEFAULT_APPS, DEFAULT_PREFIXES, AppRules, Mode
 from switcher.core.store import ExceptionStore, StateStore
 
@@ -68,7 +68,7 @@ class Recorder:
 
 class Harness:
     def __init__(self, tmp_path, app="org.telegram.desktop", layout="us", selection=None,
-                 apps=None):
+                 apps=None, dicts=DICTS, **engine_args):
         self.port = Recorder(layout, selection)
         self.exceptions = ExceptionStore(tmp_path / "exceptions.txt")
         self.state = StateStore(tmp_path / "state.json")
@@ -76,10 +76,11 @@ class Harness:
             emitter=self.port,
             layouts=self.port,
             selection=self.port,
-            dicts=DICTS,
+            dicts=dicts,
             rules=AppRules({**DEFAULT_APPS, **(apps or {})}, dict(DEFAULT_PREFIXES)),
             exceptions=self.exceptions,
             state=self.state,
+            **engine_args,
         )
         self.t = 0.0
         self.engine.handle(FocusChanged(app))
@@ -621,3 +622,254 @@ def test_undo_forgotten_even_if_learning_fails(tmp_path):
     calls = len(h.port.calls)
     h.double_tap()
     assert h.port.calls[calls:] == expected
+
+
+# --- разрешение на правку ---
+
+
+class Gate:
+    """may_edit с управляемым ответом; на каждый вопрос запоминает, сколько вызовов портов
+    уже было — видно и число вопросов, и их место в порядке."""
+
+    def __init__(self, allowed=True):
+        self.allowed = allowed
+        self.port = None
+        self.asked_after = []
+
+    def __call__(self):
+        self.asked_after.append(len(self.port.calls))
+        return self.allowed
+
+
+def gated(tmp_path, allowed=True, **kwargs):
+    gate = Gate(allowed)
+    h = Harness(tmp_path, may_edit=gate, **kwargs)
+    gate.port = h.port
+    return h, gate
+
+
+def test_autofix_skipped_when_edit_not_allowed(tmp_path):
+    h, gate = gated(tmp_path, allowed=False)
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == []
+    assert gate.asked_after == [0]
+
+
+def test_autofix_asks_once_before_layout(tmp_path):
+    h, gate = gated(tmp_path)
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == AUTOFIX
+    assert gate.asked_after == [0]
+
+
+def test_next_word_fixed_after_skipped_one(tmp_path):
+    h, gate = gated(tmp_path, allowed=False)
+    h.type(GHBDTN + ["Space"])
+    gate.allowed = True
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == AUTOFIX
+
+
+def test_skipped_word_stays_in_tracker(tmp_path):
+    h, gate = gated(tmp_path, allowed=False)
+    h.type(GHBDTN + ["Space"])
+    gate.allowed = True
+    h.double_tap()  # слово не исправлено: это не откат, а перевод слова под курсором
+    assert h.port.calls == [("set", "ru"), ("set", "us")] + AUTOFIX
+    assert "ghbdtn" not in h.exceptions
+
+
+def test_gate_not_asked_when_nothing_to_fix(tmp_path):
+    h, gate = gated(tmp_path)
+    h.type(["KeyH", "KeyE", "KeyL", "KeyL", "KeyO", "Space"])
+    h.engine.set_auto(False)
+    h.type(GHBDTN + ["Space"])
+    h.engine.set_auto(True)
+    h.engine.handle(FocusChanged("jetbrains-pycharm"))  # manual
+    h.type(GHBDTN + ["Space"])
+    h.engine.handle(FocusChanged("org.kde.konsole"))  # терминал: слова нет, выделение нельзя
+    h.double_tap()
+    h.engine.handle(FocusChanged("steam_app_1"))  # off
+    h.type(GHBDTN)
+    h.double_tap()
+    assert gate.asked_after == []
+
+
+def test_learning_does_not_ask_gate(tmp_path):
+    h, gate = gated(tmp_path)
+    h.type(GHBDTN + ["Space"])
+    gate.allowed = False
+    h.type(["Backspace"] * 7)
+    h.layout_changed("us")
+    h.type(GHBDTN + ["Space"])
+    assert "ghbdtn" in h.exceptions  # запись в исключения — не правка
+    assert gate.asked_after == [0]
+
+
+def test_double_tap_denied_restores_layout_only(tmp_path):
+    h, gate = gated(tmp_path, allowed=False)
+    h.type(GHBDTN)
+    h.double_tap()
+    assert h.port.calls == [("set", "ru"), ("set", "us")]
+    assert len(gate.asked_after) == 1
+    gate.allowed = True
+    h.double_tap()  # слово в трекере осталось прежним
+    assert h.port.calls[4:] == [("set", "ru"), ("replace", (), 6, strokes(GHBDTN))]
+
+
+def test_double_tap_asks_once_before_word_layout(tmp_path):
+    h, gate = gated(tmp_path)
+    h.type(GHBDTN)
+    h.double_tap()
+    assert gate.asked_after == [2]  # после двух тапов, до раскладки слова
+
+
+def test_denied_double_tap_does_not_mark_word_manual(tmp_path):
+    h, gate = gated(tmp_path, allowed=False)
+    h.type(GHBDTN)
+    h.double_tap()
+    gate.allowed = True
+    h.type(["Space"])
+    assert h.port.calls[2:] == AUTOFIX
+
+
+def test_undo_denied_keeps_fix_for_retry(tmp_path):
+    h, gate = gated(tmp_path)
+    h.type(GHBDTN + ["Space"])
+    gate.allowed = False
+    h.double_tap()
+    assert h.port.calls[2:] == [("set", "us"), ("set", "ru")]
+    assert "ghbdtn" not in h.exceptions
+    gate.allowed = True
+    h.double_tap()
+    assert h.port.calls[6:] == [("set", "us"), ("replace", LEFT, 6, strokes(GHBDTN) + RIGHT)]
+    assert "ghbdtn" in h.exceptions
+    assert gate.asked_after == [0, 4, 6]
+
+
+def test_undo_in_two_layouts_asks_once(tmp_path):
+    h, gate = gated(tmp_path, layout="ru")
+    h.type(["KeyB"])
+    h.layout_changed("us")
+    h.type(["KeyC", "KeyG", "KeyH", "KeyF", "KeyD"])
+    h.layout_changed("ru")
+    h.type(["KeyK", "KeyT", "KeyY", "KeyB", "KeyT", "Space"])
+    h.double_tap()
+    assert len([c for c in h.port.calls if c[0] == "replace"]) == 3  # правка и откат в две пачки
+    assert gate.asked_after == [0, 4]
+
+
+def test_selection_denied_is_not_touched(tmp_path):
+    h, gate = gated(tmp_path, allowed=False, selection="ru")
+    h.double_tap()
+    assert h.port.calls == [("set", "ru"), ("set", "us")]
+    assert h.port.selection_calls == 0
+    gate.allowed = True
+    h.double_tap()
+    assert h.port.selection_calls == 1
+    assert gate.asked_after == [2, 4]
+
+
+def test_single_tap_ignores_gate(tmp_path):
+    h, gate = gated(tmp_path, allowed=False)
+    h.single_tap()
+    assert h.port.calls == [("set", "ru")]
+    assert gate.asked_after == []
+
+
+# --- место курсора неизвестно ---
+
+
+def test_lose_position_skips_current_word_only(tmp_path):
+    h = Harness(tmp_path)
+    h.type(GHBDTN[:3])
+    h.engine.lose_position()
+    h.type(GHBDTN[3:] + ["Space"])
+    assert h.port.calls == []
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == AUTOFIX
+
+
+def test_lose_position_skips_tail_that_looks_like_word(tmp_path):
+    h = Harness(tmp_path)
+    h.type(["KeyA"])
+    h.engine.lose_position()
+    h.type(GHBDTN + ["Space"])  # слева от «ghbdtn» на экране есть ещё текст
+    assert h.port.calls == []
+
+
+def test_lose_position_forgets_fix_for_undo(tmp_path):
+    h = Harness(tmp_path)
+    h.type(GHBDTN + ["Space"])
+    h.engine.lose_position()
+    h.double_tap()
+    assert h.port.calls[2:] == [("set", "us"), ("set", "ru")]  # откат стёр бы чужой текст
+    assert "ghbdtn" not in h.exceptions
+
+
+def test_lose_position_forgets_fix_for_learning(tmp_path):
+    h = Harness(tmp_path)
+    h.type(GHBDTN + ["Space"])
+    h.engine.lose_position()
+    h.type(["Backspace"] * 7)
+    h.layout_changed("us")
+    h.type(GHBDTN + ["Space"])
+    assert "ghbdtn" not in h.exceptions
+
+
+def test_lose_position_keeps_taps(tmp_path):
+    h = Harness(tmp_path)
+    h.engine.handle(Key("ShiftLeft", Act.DOWN, 1.0))
+    h.engine.lose_position()
+    h.engine.handle(Key("ShiftLeft", Act.UP, 1.1))
+    assert h.port.calls == [("set", "ru")]
+    h.engine.lose_position()
+    h.engine.handle(Key("ShiftLeft", Act.DOWN, 1.2))
+    h.engine.handle(Key("ShiftLeft", Act.UP, 1.3))
+    assert h.port.calls == [("set", "ru"), ("set", "us")]  # двойной вернул раскладку
+
+
+# --- таблица клавиш ---
+
+APPLE = KeyTable(PC_TABLE.us, {**PC_TABLE.ru, "Backslash": ("ё", "Ё")})
+YOLKA = ["Backslash", "KeyK", "KeyR", "KeyF"]  # «ёлка» на раскладке Apple
+YOLKA_DICTS = {"us": FakeDict(), "ru": FakeDict("ёлка")}
+YOLKA_FIX = [("set", "ru"), ("replace", LEFT, 4, strokes(YOLKA) + RIGHT)]
+
+
+def test_engine_uses_table(tmp_path):
+    h = Harness(tmp_path, dicts=YOLKA_DICTS, table=APPLE)
+    h.type(YOLKA + ["Space"])
+    assert h.port.calls == YOLKA_FIX
+
+
+def test_set_table_replaces_table(tmp_path):
+    h = Harness(tmp_path, dicts=YOLKA_DICTS)
+    h.type(YOLKA + ["Space"])
+    assert h.port.calls == []  # на ПК Backslash в ru — не «ё»
+    h.engine.set_table(APPLE)
+    h.type(YOLKA + ["Space"])
+    assert h.port.calls == YOLKA_FIX
+
+
+def yolka_typed_in_ru(tmp_path):
+    """«ёлка» набрана в ru, а словарь знает только us-вариант: исправление ru -> us."""
+    h = Harness(tmp_path, layout="ru", dicts={"us": FakeDict("krf"), "ru": FakeDict()},
+                table=APPLE)
+    h.type(YOLKA + ["Space"])
+    assert h.port.calls == [("set", "us"), ("replace", LEFT, 4, strokes(YOLKA) + RIGHT)]
+    return h
+
+
+def test_undo_exception_key_uses_table(tmp_path):
+    h = yolka_typed_in_ru(tmp_path)
+    h.double_tap()
+    assert "ёлка" in h.exceptions
+
+
+def test_learned_exception_key_uses_table(tmp_path):
+    h = yolka_typed_in_ru(tmp_path)
+    h.type(["Backspace"] * 5)
+    h.layout_changed("ru")
+    h.type(YOLKA + ["Space"])
+    assert "ёлка" in h.exceptions
