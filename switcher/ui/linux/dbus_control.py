@@ -1,13 +1,15 @@
 """Control через QtDBus: демон net.local.Switcher и раскладка KDE (org.kde.keyboard).
 
 Вызовы синхронные, с таймаутом 2000 мс: зависшая шина держит трей не дольше этого.
-Ошибка или таймаут — State(available=False, ...), исключения наружу не выходят.
+Демона нет на шине или он не ответил — State(available=False, ...); ошибка, которую вернул
+живой демон (например, не записался state.json), доступность не меняет. Исключения наружу
+не выходят.
 """
 
 from collections.abc import Callable
 
 from PyQt6.QtCore import QObject, pyqtSlot
-from PyQt6.QtDBus import QDBus, QDBusConnection, QDBusMessage, QDBusServiceWatcher
+from PyQt6.QtDBus import QDBus, QDBusConnection, QDBusError, QDBusMessage, QDBusServiceWatcher
 
 from switcher.ui.control import State
 
@@ -20,6 +22,20 @@ IFACE = "net.local.Switcher"
 KEYBOARD = "org.kde.keyboard"
 KEYBOARD_PATH = "/Layouts"
 KEYBOARD_IFACE = "org.kde.KeyboardLayouts"
+
+# ошибки «демона нет или он не отвечает»; остальные вернул живой демон
+_GONE = frozenset(QDBusError.errorString(error) for error in (
+    QDBusError.ErrorType.NoReply, QDBusError.ErrorType.ServiceUnknown,
+    QDBusError.ErrorType.Disconnected, QDBusError.ErrorType.Timeout,
+    QDBusError.ErrorType.TimedOut, QDBusError.ErrorType.NoServer,
+))
+
+
+def _gone(reply: QDBusMessage) -> bool:
+    """Ответ значит, что демона нет: ошибка из _GONE или вообще не ответ и не ошибка."""
+    if reply.type() == QDBusMessage.MessageType.ErrorMessage:
+        return reply.errorName() in _GONE
+    return reply.type() != QDBusMessage.MessageType.ReplyMessage
 
 
 class DbusControl(QObject):
@@ -72,31 +88,38 @@ class DbusControl(QObject):
 
     # --- шина ---
 
-    def _call(self, service: str, path: str, iface: str, method: str, *args) -> list | None:
-        """Аргументы ответа или None при ошибке/таймауте."""
+    def _send(self, service: str, path: str, iface: str, method: str, *args) -> QDBusMessage:
         message = QDBusMessage.createMethodCall(service, path, iface, method)
         if args:
             message.setArguments(list(args))
-        reply = self._bus.call(message, QDBus.CallMode.Block, TIMEOUT_MS)
+        return self._bus.call(message, QDBus.CallMode.Block, TIMEOUT_MS)
+
+    def _call(self, service: str, path: str, iface: str, method: str, *args) -> list | None:
+        """Аргументы ответа или None при ошибке/таймауте."""
+        reply = self._send(service, path, iface, method, *args)
         if reply.type() != QDBusMessage.MessageType.ReplyMessage:
             return None
         return reply.arguments()
 
     def _daemon_call(self, method: str, *args) -> list | None:
-        reply = self._call(SERVICE, PATH, IFACE, method, *args)
-        if reply is None and self._available:
+        """Аргументы ответа или None; недоступным демон становится, только если его нет."""
+        reply = self._send(SERVICE, PATH, IFACE, method, *args)
+        if reply.type() == QDBusMessage.MessageType.ReplyMessage:
+            return reply.arguments()
+        if _gone(reply) and self._available:
             self._available = False
             self._notify()
-        return reply
+        return None
 
     def _read_daemon_state(self) -> None:
         self._daemon_known = True
-        reply = self._call(SERVICE, PATH, IFACE, "GetState")
-        if reply is None or len(reply) != 2:
-            self._available = False
-            return
-        self._available = True
-        self._auto, self._single_shift = bool(reply[0]), bool(reply[1])
+        reply = self._send(SERVICE, PATH, IFACE, "GetState")
+        if reply.type() == QDBusMessage.MessageType.ReplyMessage and len(reply.arguments()) == 2:
+            args = reply.arguments()
+            self._available = True
+            self._auto, self._single_shift = bool(args[0]), bool(args[1])
+        elif _gone(reply) or reply.type() == QDBusMessage.MessageType.ReplyMessage:
+            self._available = False  # демона нет или ответ не того вида
 
     def _read_layout_index(self) -> None:
         reply = self._call(KEYBOARD, KEYBOARD_PATH, KEYBOARD_IFACE, "getLayout")

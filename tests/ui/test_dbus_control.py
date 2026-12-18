@@ -68,6 +68,18 @@ def test_foreign_state_changed_calls_back(fake_switcher, fake_keyboard, control)
     assert seen[-1] == State(available=True, auto=False, single_shift=True, layout="us")
 
 
+def test_daemon_error_reply_keeps_availability(fake_switcher, fake_keyboard, control):
+    """Живой демон ответил ошибкой — это не «служба не работает» (M6)."""
+    assert control.state().available
+    seen = []
+    control.subscribe(seen.append)
+    fake_switcher.send("fail 1")
+    control.set_auto(False)
+    QCoreApplication.processEvents()
+    assert all(state.available for state in seen)
+    assert control._current().available
+
+
 def test_recent_windows_and_reload(fake_switcher, control):
     assert control.recent_windows() == ["org.kde.dolphin"]
     control.reload_rules()  # не бросает

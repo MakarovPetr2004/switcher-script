@@ -3,6 +3,7 @@
 Запуск: `python fake_bus_services.py switcher|keyboard <адрес шины>`.
 Печатает `ready`, когда имя захвачено; команды читает со stdin построчно:
   switcher: `state <auto 0|1> <single_shift 0|1>` — сменить состояние и послать StateChanged;
+            `fail <0|1>` — SetAuto отвечает ошибкой DBus (как OSError записи state.json);
   keyboard: `layout <индекс>` — сменить раскладку и послать layoutChanged;
             `list <код> <код> ...` — сменить список раскладок и послать layoutListChanged.
 """
@@ -27,11 +28,14 @@ class FakeEngine:
     def __init__(self) -> None:
         self.auto = True
         self.single_shift = False
+        self.fail = False
 
     def state(self) -> tuple[bool, bool]:
         return self.auto, self.single_shift
 
     def set_auto(self, enabled: bool) -> None:
+        if self.fail:
+            raise OSError("state.json: нет места")
         self.auto = enabled
 
     def set_single_shift(self, enabled: bool) -> None:
@@ -86,6 +90,8 @@ async def main(kind: str, address: str) -> None:
         if cmd == "state":
             engine.auto, engine.single_shift = (a == "1" for a in args)
             service.StateChanged(engine.auto, engine.single_shift)
+        elif cmd == "fail":
+            engine.fail = args[0] == "1"
         elif cmd == "layout":
             keyboard.index = int(args[0])
             keyboard.layoutChanged(keyboard.index)
