@@ -367,3 +367,27 @@ def test_tray_app_does_not_load_input_or_dbus_fast():
     out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True,
                          text=True, timeout=10, check=True)
     assert out.stdout.strip() == "[]"
+
+
+def test_exceptions_window_shows_with_non_utf8_words_file(qapp, tmp_path):
+    (tmp_path / "exceptions.txt").write_bytes(b"\xff\xfe\n")
+    window = ExceptionsWindow(FakeControl(), ProgramExceptions(tmp_path / "apps.toml"),
+                              ExceptionStore(tmp_path / "exceptions.txt"), apps=list)
+    window.show()
+    try:
+        assert _texts(window.words_list) == []
+        assert not window.error_label.isHidden()
+        assert "Не удалось прочитать слова" in window.error_label.text()
+        assert "steam (по умолчанию)" in _texts(window.programs_list)
+    finally:
+        window.close()
+
+
+def test_exceptions_window_error_label_hidden_when_files_ok(qapp, tmp_path):
+    window, _, _ = _exceptions_window(tmp_path)
+    assert window.error_label.isHidden()
+
+
+def test_excepthook_keeps_unexpected_slot_errors_out_of_qfatal(capsys):
+    tray_app._log_exception(RuntimeError, RuntimeError("boom"), None)
+    assert "RuntimeError: boom" in capsys.readouterr().err

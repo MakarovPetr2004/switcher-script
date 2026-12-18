@@ -6,6 +6,7 @@
 import os
 import sys
 import tempfile
+import traceback
 from pathlib import Path
 
 from PyQt6.QtCore import QLockFile
@@ -28,12 +29,19 @@ def _lock_path() -> Path:
     return Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / LOCK_NAME
 
 
+def _log_exception(exc_type, exc, tb) -> None:
+    """sys.excepthook: необработанное исключение в слоте — в stderr. С хуком по умолчанию
+    PyQt6 вызывает qFatal и роняет трей."""
+    traceback.print_exception(exc_type, exc, tb, file=sys.stderr)
+
+
 def main() -> int:
     """Второй экземпляр выходит с кодом 0, ничего не создав."""
     lock = QLockFile(str(_lock_path()))
     lock.setStaleLockTime(0)  # lock держится всю жизнь трея; брошенный — по мёртвому PID
     if not lock.tryLock(0):
         return 0
+    sys.excepthook = _log_exception
     try:
         app = QApplication.instance() or QApplication(sys.argv)
         app.setApplicationName("Switcher")

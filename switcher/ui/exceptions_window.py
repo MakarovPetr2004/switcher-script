@@ -56,7 +56,15 @@ class ExceptionsWindow(QWidget):
         page, self.programs_caption, self.programs_list, self.programs_plus, \
             self.programs_minus = _tab("Здесь автоисправление выключено")
         self.tabs.addTab(page, "В программах")
-        QVBoxLayout(self).addWidget(self.tabs)
+        # файл, который не прочитать, — надпись в окне, а не исключение из showEvent:
+        # необработанное исключение в виртуальном методе PyQt6 роняет весь процесс трея
+        self.error_label = QLabel()
+        self.error_label.setWordWrap(True)
+        self.error_label.setStyleSheet("color: #da4453;")
+        self.error_label.hide()
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.error_label)
+        layout.addWidget(self.tabs)
 
         self.words_plus.clicked.connect(self._add_word)
         self.words_minus.clicked.connect(self._remove_word)
@@ -65,11 +73,20 @@ class ExceptionsWindow(QWidget):
 
     def refresh(self) -> None:
         """Перечитать файлы и каталог программ: их меняют самообучение и ручные правки."""
+        errors = []
         self._apps = self._load_apps()
         self.words_list.clear()
-        self.words_list.addItems(self._words.words())
+        try:
+            self.words_list.addItems(self._words.words())
+        except (ValueError, OSError) as exc:  # UnicodeDecodeError — тоже ValueError
+            errors.append(f"Не удалось прочитать слова: {exc}")
         self.programs_list.clear()
-        for program in self._programs.list():
+        try:
+            programs = self._programs.list()
+        except (ValueError, OSError) as exc:
+            errors.append(f"Не удалось прочитать программы: {exc}")
+            programs = []
+        for program in programs:
             entry = entry_for_class(program.app_class, self._apps)
             name = entry.name if entry else program.app_class
             if program.builtin:
@@ -78,6 +95,8 @@ class ExceptionsWindow(QWidget):
             item.setToolTip(program.app_class)
             item.setData(_CLASS, program.app_class)
             self.programs_list.addItem(item)
+        self.error_label.setText("\n".join(errors))
+        self.error_label.setHidden(not errors)
 
     def showEvent(self, event) -> None:
         self.refresh()
