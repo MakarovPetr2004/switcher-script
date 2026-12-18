@@ -15,21 +15,31 @@ _MODIFIERS = frozenset({
 
 @dataclass(frozen=True)
 class WordEnd:
-    """Слово завершено пробелом."""
+    """Слово завершено пробелом. skip — не автоисправлять: человек сам перевёл его
+    двойным тапом или слева от него стёрто то, чего трекер не видел."""
 
     word: list[TypedKey]
+    skip: bool = False
 
 
 class WordTracker:
     def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
         self.current: list[TypedKey] = []
         self.last_word: list[TypedKey] = []
         self.erased_since_end = 0
+        # флаги слов: сконвертировано вручную; слева неизвестный текст (Backspace за край)
+        self._manual = self._last_manual = False
+        self._unknown = self._last_unknown = False
 
-    def reset(self) -> None:
-        self.current = []
-        self.last_word = []
-        self.erased_since_end = 0
+    def mark_manual(self) -> None:
+        """Слово под курсором человек перевёл сам: обратно его не автоисправлять."""
+        if self.current:
+            self._manual = True
+        else:
+            self._last_manual = True
 
     def word(self) -> list[TypedKey]:
         """Слово под курсором: текущее, а если его нет — последнее завершённое."""
@@ -49,19 +59,28 @@ class WordTracker:
         if code == "Space":
             if not self.current:
                 self.last_word = []
+                self._unknown = self._last_manual = self._last_unknown = False
                 return None
-            end = WordEnd(word=list(self.current))
+            end = WordEnd(word=list(self.current), skip=self._manual or self._unknown)
             self.last_word = self.current
+            self._last_manual, self._last_unknown = self._manual, self._unknown
             self.current = []
+            self._manual = self._unknown = False
             self.erased_since_end = 0
             return end
         if code == "Backspace":
             self.erased_since_end += 1
             if self.current:
                 self.current.pop()
+                if not self.current:
+                    self._manual = False  # сконвертированное слово стёрто целиком
             elif self.last_word:  # стёрли пробел — прошлое слово снова текущее
                 self.current = self.last_word
+                self._manual, self._unknown = self._last_manual, self._last_unknown
                 self.last_word = []
+                self._last_manual = self._last_unknown = False
+            else:  # стёрт текст, которого трекер не видел: начало слова неизвестно
+                self._unknown = True
             return None
         if code in PRINTABLE_CODES:
             self.current.append(TypedKey(Stroke(code, shift), layout))

@@ -134,3 +134,63 @@ def test_relayout_length_mismatch():
     feed_all(tr, GHBDTN)
     with pytest.raises(ValueError):
         tr.relayout(["ru"])
+
+
+# --- слова, которые не автоисправляем ---
+
+
+def test_plain_word_end_is_not_skipped():
+    tr = WordTracker()
+    feed_all(tr, GHBDTN)
+    assert tr.feed_key("Space", False, "us").skip is False
+
+
+def test_backspace_past_known_text_marks_word_until_space():
+    tr = WordTracker()
+    tr.feed_key("Backspace", False, "us")  # стёрт символ, которого трекер не видел
+    feed_all(tr, GHBDTN)
+    assert tr.feed_key("Space", False, "us").skip is True
+    feed_all(tr, GHBDTN)
+    assert tr.feed_key("Space", False, "us").skip is False
+
+
+def test_unknown_prefix_survives_erasing_own_letters():
+    tr = WordTracker()
+    tr.feed_key("Backspace", False, "us")
+    feed_all(tr, ["KeyA"])
+    tr.feed_key("Backspace", False, "us")  # стёрта своя буква — слева всё ещё неизвестное
+    feed_all(tr, GHBDTN)
+    assert tr.feed_key("Space", False, "us").skip is True
+
+
+def test_reset_clears_unknown_prefix():
+    tr = WordTracker()
+    tr.feed_key("Backspace", False, "us")
+    tr.reset()
+    feed_all(tr, GHBDTN)
+    assert tr.feed_key("Space", False, "us").skip is False
+
+
+def test_manual_mark_on_current_word():
+    tr = WordTracker()
+    feed_all(tr, GHBDTN)
+    tr.mark_manual()
+    assert tr.feed_key("Space", False, "us").skip is True
+
+
+def test_manual_mark_follows_word_back_from_last():
+    tr = WordTracker()
+    feed_all(tr, GHBDTN)
+    tr.feed_key("Space", False, "us")
+    tr.mark_manual()  # слово под курсором — завершённое
+    tr.feed_key("Backspace", False, "us")  # стёрт пробел: слово снова текущее
+    assert tr.feed_key("Space", False, "us").skip is True
+
+
+def test_manual_mark_dropped_when_word_erased():
+    tr = WordTracker()
+    feed_all(tr, ["KeyA"])
+    tr.mark_manual()
+    tr.feed_key("Backspace", False, "us")
+    feed_all(tr, GHBDTN)  # новое слово на месте стёртого
+    assert tr.feed_key("Space", False, "us").skip is False

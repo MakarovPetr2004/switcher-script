@@ -24,6 +24,17 @@ class ClipboardSelection:
         self._emitter = emitter  # Ctrl+C/Ctrl+V — через сокет ydotoold, не через argv
         self._run = run
         self._sleep = sleep
+        self._sensitive: bool | None = None  # поддерживает ли wl-copy --sensitive
+
+    def _write_marker(self, marker: bytes) -> None:
+        """Маркер с подсказкой --sensitive: менеджер буфера (Klipper) не пишет его в историю."""
+        if self._sensitive is None:
+            try:
+                help_ = self._run(["wl-copy", "--help"], capture_output=True, timeout=2)
+                self._sensitive = b"--sensitive" in (help_.stdout or b"") + (help_.stderr or b"")
+            except (OSError, subprocess.SubprocessError):
+                self._sensitive = False
+        self._run(["wl-copy", "--sensitive"] if self._sensitive else ["wl-copy"], input=marker)
 
     def _restore(self, saved: bytes) -> None:
         if saved:
@@ -35,7 +46,7 @@ class ClipboardSelection:
         saved = read_clipboard(self._run)
         marker = f"switcher-{uuid.uuid4().hex}".encode()
         try:
-            write_clipboard(marker, self._run)
+            self._write_marker(marker)
             self._emitter.combo("ControlLeft", "KeyC")
             self._sleep(COPY_DELAY)
             copied = read_clipboard(self._run)

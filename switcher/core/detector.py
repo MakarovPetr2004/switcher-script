@@ -113,6 +113,8 @@ def decide(
     tail_strokes = [k.stroke for k in tail]
     tail_typed = _core(_as_typed(tail))
     tail_fixed = _core(render(tail_strokes, first))
+    if _letters(tail_fixed) < MIN_LETTERS:
+        return None  # «Привет» + «nj»: двухбуквенный хвост («то») — не повод склеивать
     if tail_typed and not dicts[tail_layout].check(tail_typed) and dicts[first].check(tail_fixed):
         return Fix(start, first)
     return None

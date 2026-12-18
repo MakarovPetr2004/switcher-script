@@ -231,15 +231,24 @@ def test_key_after_autocorrect_blocks_undo(tmp_path):
     assert "ghbdtn" not in h.exceptions
 
 
-def test_double_tap_selection(tmp_path):
+def test_double_tap_selection_when_tracker_empty(tmp_path):
     h = Harness(tmp_path, selection="ru")
     h.type(GHBDTN)
+    h.engine.handle(Click(h._tick()))  # курсор переставлен: слова под ним не знаем
     h.double_tap()
     assert h.port.calls == [("set", "ru"), ("set", "us"), ("set", "ru")]
     assert h.port.selection_calls == 1
 
 
-def test_double_tap_last_word_when_no_selection(tmp_path):
+def test_double_tap_tracker_word_before_selection(tmp_path):
+    h = Harness(tmp_path, selection="ru")
+    h.type(GHBDTN)
+    h.double_tap()
+    assert h.port.selection_calls == 0  # буфер обмена и Ctrl+C не трогаем
+    assert h.port.calls[2:] == [("set", "ru"), ("replace", 6, strokes(GHBDTN))]
+
+
+def test_double_tap_converts_tracker_word(tmp_path):
     h = Harness(tmp_path, app="jetbrains-pycharm")
     h.type(GHBDTN)
     h.double_tap()
@@ -247,7 +256,7 @@ def test_double_tap_last_word_when_no_selection(tmp_path):
         ("set", "ru"),
         ("replace", 6, strokes(GHBDTN)),
     ]
-    assert h.port.selection_calls == 1
+    assert h.port.selection_calls == 0
     # слово в трекере теперь в ru: повторный двойной тап возвращает его в us
     h.double_tap()
     assert h.port.calls[-2:] == [
@@ -385,3 +394,68 @@ def test_undo_set_failure_erases_nothing(tmp_path):
     with pytest.raises(RuntimeError):
         h.double_tap()
     assert [c for c in h.port.calls if c[0] == "replace"] == [AUTOFIX[1]]
+
+
+def test_terminal_double_tap_without_word_does_nothing_more(tmp_path):
+    h = Harness(tmp_path, app="org.kde.konsole", selection="ru")
+    h.double_tap()
+    assert h.port.calls == [("set", "ru"), ("set", "us")]
+    assert h.port.selection_calls == 0
+
+
+@pytest.mark.parametrize("terminal", [
+    "kitty", "org.wezfurlong.wezterm", "com.mitchellh.ghostty", "org.kde.yakuake",
+])
+def test_more_terminals_never_use_selection(tmp_path, terminal):
+    h = Harness(tmp_path, app=terminal, selection="ru")
+    h.double_tap()
+    assert h.port.selection_calls == 0
+
+
+# --- двойной тап на смешанном слове ---
+
+
+def test_double_tap_mixed_word_rewrites_tail_into_first_layout(tmp_path):
+    h = Harness(tmp_path, app="jetbrains-pycharm", layout="ru")
+    h.type_pairs(AVTO)
+    h.layout_changed("us")
+    h.type(BCGHFDKTYBT)
+    h.double_tap()
+    assert h.port.calls[-2:] == [("set", "ru"), ("replace", 11, strokes(BCGHFDKTYBT))]
+    # слово теперь однородное (ru): следующий двойной тап переводит его целиком в us
+    h.double_tap()
+    whole = tuple(Stroke(c, s) for c, s in AVTO) + strokes(BCGHFDKTYBT)
+    assert h.port.calls[-2:] == [("set", "us"), ("replace", 15, whole)]
+
+
+# --- слово, сконвертированное вручную, и неизвестный префикс ---
+
+
+def test_manually_converted_word_not_autocorrected_back(tmp_path):
+    h = Harness(tmp_path, layout="ru")
+    h.type(GHBDTN)  # «привет» в ru
+    h.double_tap()  # человек сам перевёл его в us: ghbdtn
+    assert h.port.calls[-2:] == [("set", "us"), ("replace", 6, strokes(GHBDTN))]
+    count = len(h.port.calls)
+    h.type(["Space"])
+    assert len(h.port.calls) == count
+
+
+def test_word_after_backspace_past_known_text_not_autocorrected(tmp_path):
+    h = Harness(tmp_path)
+    h.type(["Backspace"])  # на экране было «aa»: стёрли то, чего трекер не видел
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == []
+    h.type(GHBDTN + ["Space"])  # после пробела слово снова полностью известно
+    assert h.port.calls == AUTOFIX
+
+
+def test_repeat_backspace_erases_in_tracker(tmp_path):
+    h = Harness(tmp_path)
+    h.type(GHBDTN + ["KeyQ", "KeyQ"])
+    t = h._tick()
+    h.engine.handle(Key("Backspace", Act.DOWN, t))
+    h.engine.handle(Key("Backspace", Act.REPEAT, t + 0.5))
+    h.engine.handle(Key("Backspace", Act.UP, t + 0.6))
+    h.type(["Space"])
+    assert h.port.calls == AUTOFIX

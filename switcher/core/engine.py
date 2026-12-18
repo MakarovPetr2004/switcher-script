@@ -131,6 +131,8 @@ class Engine:
             # исправленное слово стёрли и набрали заново как было — человек хотел именно его
             self._exceptions.add(as_typed_core(word))
             return
+        if end.skip:
+            return
         fix = decide(word, self._dicts, self._exceptions)
         if fix is None:
             return
@@ -159,16 +161,20 @@ class Engine:
         if self._mode is Mode.OFF:
             return
         self._set_layout(self._layout_before_tap)  # отменить первый тап
+        # порядок: откат свежего автоисправления; слово из трекера — без буфера обмена
+        # (Ctrl+C без выделения в редакторах копирует строку, в терминалах — прерывание);
+        # выделение — только когда слова под курсором трекер не знает
         if self._last_auto is not None:
             self._undo_auto(self._last_auto)
+            return
+        if self._tracker.word():
+            self._convert_last_word()
             return
         if self._mode in (Mode.AUTO, Mode.MANUAL):
             language = self._selection.convert_if_selected()
             if language is not None:
                 self._set_layout(language)
                 self._reset_word()  # текст вокруг курсора заменён
-                return
-        self._convert_last_word()
 
     def _undo_auto(self, fix: _AutoFix) -> None:
         """Вернуть слово как было набрано и запомнить его в исключениях."""
@@ -191,13 +197,19 @@ class Engine:
         self._learn = None
 
     def _convert_last_word(self) -> None:
-        """Переписать слово под курсором целиком в другую раскладку."""
+        """Переписать слово под курсором: однородное — целиком в другую раскладку,
+        смешанное — хвост (с первой клавиши в другой раскладке) в раскладку первой клавиши."""
         completed = not self._tracker.current
         word = self._tracker.word()
-        if not word:
-            return
-        target = other(word[0].layout)
-        strokes = [k.stroke for k in word]
+        first = word[0].layout
+        start = next((i for i, k in enumerate(word) if k.layout != first), None)
+        if start is None:
+            start, target = 0, other(first)
+        else:
+            target = first
+        strokes = [k.stroke for k in word[start:]]
         self._set_layout(target)
-        self._emitter.replace(len(word) + completed, strokes + [_SPACE] if completed else strokes)
-        self._tracker.relayout([target] * len(word))
+        self._emitter.replace(len(word) - start + completed,
+                              strokes + [_SPACE] if completed else strokes)
+        self._tracker.relayout([k.layout for k in word[:start]] + [target] * (len(word) - start))
+        self._tracker.mark_manual()

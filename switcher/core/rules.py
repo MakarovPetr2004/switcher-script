@@ -28,6 +28,10 @@ DEFAULT_APPS: dict[str, Mode] = {
     "code": Mode.MANUAL,
     "org.kde.konsole": Mode.TERMINAL,
     "alacritty": Mode.TERMINAL,
+    "kitty": Mode.TERMINAL,
+    "org.wezfurlong.wezterm": Mode.TERMINAL,
+    "com.mitchellh.ghostty": Mode.TERMINAL,
+    "org.kde.yakuake": Mode.TERMINAL,
     "steam": Mode.OFF,
 }
 DEFAULT_PREFIXES: dict[str, Mode] = {"steam_app_": Mode.OFF}

@@ -176,3 +176,18 @@ def test_real_dictionaries():
     assert decide(W("Авто", "ru") + W("bcghfdktybt", "us"), real, set()) == Fix(4, "ru")
     assert decide(W("Авто", "ru") + W("vfnbpfwbz", "us"), real, set()) == Fix(4, "ru")
     assert decide(W("hello", "us"), real, set()) is None
+
+
+def test_mixed_tail_shorter_than_three_letters():
+    # «Привет» + «nj» («то»): «приветто» нет в словаре, а хвост из двух букв не в счёт
+    assert decide(W("Привет", "ru") + W("nj", "us"), D, set()) is None
+
+
+def test_real_dictionaries_mixed_negative():
+    try:
+        from switcher.linux.hunspell import load_dictionaries
+
+        real = load_dictionaries()
+    except (FileNotFoundError, OSError, RuntimeError):
+        pytest.skip("словари hunspell не установлены")
+    assert decide(W("Авто", "ru") + W("bus", "us"), real, set()) is None

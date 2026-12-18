@@ -11,7 +11,9 @@ PASTE = ("combo", "ControlLeft", "KeyV")
 class FakeDesktop:
     """Буфер обмена в памяти; Ctrl+C кладёт в него `selected`, если выделение есть."""
 
-    def __init__(self, clipboard: bytes, selected: bytes | None, fail_on=None):
+    def __init__(self, clipboard: bytes, selected: bytes | None, fail_on=None,
+                 sensitive=True):
+        self.sensitive = sensitive  # wl-copy знает --sensitive
         self.clipboard = clipboard
         self.selected = selected
         self.fail_on = fail_on
@@ -31,7 +33,9 @@ class FakeDesktop:
     def run(self, argv, **kwargs):
         self.calls.append(argv)
         stdout = b""
-        if argv[0] == "wl-paste":
+        if argv == ["wl-copy", "--help"]:
+            stdout = b"  -o, --paste-once\n" + (b"  --sensitive  Hint\n" if self.sensitive else b"")
+        elif argv[0] == "wl-paste":
             stdout = self.clipboard
         elif argv == ["wl-copy", "--clear"]:
             self.clipboard = b""
@@ -58,7 +62,7 @@ def test_marker_is_unique_per_call():
     orig = desktop.run
 
     def run(argv, **kwargs):
-        if argv == ["wl-copy"] and kwargs["input"] != b"x":
+        if argv[0] == "wl-copy" and kwargs.get("input", b"x") != b"x":
             markers.append(kwargs["input"])
         return orig(argv, **kwargs)
 
@@ -121,3 +125,30 @@ def test_waits_after_copy():
     sleeps = []
     ClipboardSelection(desktop, run=desktop.run, sleep=sleeps.append).convert_if_selected()
     assert 0.15 in sleeps
+
+
+def marker_writes(desktop):
+    return [argv for argv in desktop.calls
+            if isinstance(argv, list) and argv[0] == "wl-copy" and argv[-1] != "--help"]
+
+
+def test_marker_is_sensitive_when_wl_copy_supports_it():
+    desktop = FakeDesktop(b"user data", selected=None)
+    selection(desktop).convert_if_selected()
+    writes = marker_writes(desktop)
+    assert writes[0] == ["wl-copy", "--sensitive"]  # маркер не попадает в историю Klipper
+    assert writes[-1] == ["wl-copy"]  # буфер человека возвращается как обычно
+
+
+def test_marker_plain_when_flag_unsupported():
+    desktop = FakeDesktop(b"user data", selected=None, sensitive=False)
+    selection(desktop).convert_if_selected()
+    assert marker_writes(desktop)[0] == ["wl-copy"]
+
+
+def test_flag_support_checked_once():
+    desktop = FakeDesktop(b"x", selected=None)
+    sel = selection(desktop)
+    sel.convert_if_selected()
+    sel.convert_if_selected()
+    assert desktop.calls.count(["wl-copy", "--help"]) == 1
