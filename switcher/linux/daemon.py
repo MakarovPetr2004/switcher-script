@@ -122,7 +122,12 @@ async def serve(fd: int) -> None:
         handle(FocusChanged(app_class, fullscreen))
 
     bus = await MessageBus().connect()
-    await export_service(bus, SwitcherService(on_focus=on_focus, on_toggle=engine.toggle_auto))
+    def on_reload() -> None:
+        engine.reload_rules(AppRules.load(apps))
+        log.info("правила программ перечитаны")
+
+    await export_service(bus, SwitcherService(on_focus=on_focus, control=engine,
+                                              on_reload=on_reload))
     await watch_layouts(bus, layouts, handle)
     try:
         reload_kwin_script()  # скрипт при загрузке сразу пришлёт текущее окно

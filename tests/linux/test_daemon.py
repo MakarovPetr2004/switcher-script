@@ -256,3 +256,106 @@ def test_main_makes_fd_non_inheritable(monkeypatch):
         os.close(r)
         os.close(w)
     assert seen == [False]  # дочерние процессы (busctl, wl-copy) конец сокета не получат
+
+
+def test_serve_tray_methods_on_private_bus(bus_address, monkeypatch, tmp_path):
+    """Методы для трея на собранном демоне: состояние в state.json, сигнал, перечитывание
+    apps.toml, недавние окна. KDE, ydotool и hunspell подменены."""
+    import asyncio
+    import json
+
+    from dbus_fast.aio import MessageBus
+
+    from switcher.linux import emitter, hunspell, kde, selection
+
+    class FakeLayouts:
+        def current(self):
+            return "us"
+
+        def set(self, code):
+            pass
+
+        def on_layout_changed(self, index):
+            return None
+
+        def on_layout_list_changed(self):
+            pass
+
+    typed = []
+
+    class FakeEmitter:
+        def replace(self, n, strokes, *, before=()):
+            typed.append(n)
+
+    class Dict:
+        def __init__(self, words):
+            self.words = words
+
+        def check(self, word):
+            return word.lower() in self.words
+
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", bus_address)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(kde, "KdeLayouts", FakeLayouts)
+    monkeypatch.setattr(kde, "reload_kwin_script", lambda: None)
+    monkeypatch.setattr(emitter, "YdotooldEmitter", FakeEmitter)
+    monkeypatch.setattr(selection, "ClipboardSelection", lambda emitter: None)
+    monkeypatch.setattr(hunspell, "load_dictionaries",
+                        lambda: {"us": Dict({"hello"}), "ru": Dict({"привет"})})
+    apps, _, state = daemon.paths(tmp_path)
+    apps.parent.mkdir(parents=True)
+    apps.write_text('[apps]\n"org.telegram.desktop" = "off"\n', encoding="utf-8")
+
+    def stored():
+        data = json.loads(state.read_text(encoding="utf-8"))
+        return data["auto"], data["single_shift"]
+
+    r, w = os.pipe()
+
+    async def scenario():
+        server = asyncio.create_task(daemon.serve(r))
+        client = await MessageBus(bus_address=bus_address).connect()
+        for _ in range(100):
+            try:
+                intro = await client.introspect(kde.SERVICE_NAME, kde.SERVICE_PATH)
+                break
+            except Exception:
+                await asyncio.sleep(0.02)
+        iface = client.get_proxy_object(kde.SERVICE_NAME, kde.SERVICE_PATH, intro) \
+            .get_interface(kde.SERVICE_NAME)
+        signals = []
+        iface.on_state_changed(lambda auto, single: signals.append((auto, single)))
+        steps = [tuple(await iface.call_get_state())]
+        await iface.call_set_auto(False)
+        steps.append(stored())
+        await iface.call_set_single_shift(False)
+        steps.append(stored())
+        await iface.call_set_auto(True)
+        steps.append(tuple(await iface.call_get_state()))
+        for _ in range(100):
+            if len(signals) == 3:
+                break
+            await asyncio.sleep(0.02)
+
+        await iface.call_active_window("org.telegram.desktop", False)  # по apps.toml — off
+        apps.write_text("", encoding="utf-8")  # правило убрано: telegram снова auto
+        await iface.call_reload_rules()
+        # ghbdtn + пробел в us -> исправление, только если правила перечитаны
+        for code in (34, 35, 48, 32, 20, 49, 57):
+            os.write(w, b"K %d 1\nK %d 0\n" % (code, code))
+        for _ in range(100):
+            if typed:
+                break
+            await asyncio.sleep(0.02)
+        recent = await iface.call_get_recent_windows()
+        os.close(w)
+        await asyncio.wait_for(server, 5)
+        client.disconnect()
+        return steps, signals, recent
+
+    steps, signals, recent = asyncio.run(scenario())
+    os.close(r)
+    assert steps == [(True, True), (False, True), (False, False), (True, False)]
+    assert signals == [(False, True), (False, False), (True, False)]
+    assert typed == [6]
+    assert recent == ["org.telegram.desktop"]

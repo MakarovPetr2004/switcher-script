@@ -8,12 +8,13 @@ import subprocess
 import time
 from collections import deque
 from collections.abc import Callable
+from typing import Protocol
 
 from dbus_fast import RequestNameReply
 from dbus_fast.aio import MessageBus
 from dbus_fast.annotations import DBusBool, DBusStr
 from dbus_fast.constants import NameFlag
-from dbus_fast.service import ServiceInterface, dbus_method
+from dbus_fast.service import ServiceInterface, dbus_method, dbus_signal
 
 from switcher.core.events import LayoutChanged
 from switcher.linux import kde_layout_cli as cli
@@ -118,23 +119,86 @@ async def watch_layouts(
     iface.on_layout_list_changed(layouts.on_layout_list_changed)
 
 
-class SwitcherService(ServiceInterface):
-    """net.local.Switcher: класс активного окна от KWin-скрипта и переключатель автоисправления."""
+class Control(Protocol):
+    """Состояние движка, которым управляет трей (Engine подходит как есть)."""
 
-    def __init__(self, on_focus: Callable[[str, bool], None],
-                 on_toggle: Callable[[], bool]) -> None:
+    def state(self) -> tuple[bool, bool]: ...
+
+    def set_auto(self, enabled: bool) -> None: ...
+
+    def set_single_shift(self, enabled: bool) -> None: ...
+
+    def toggle_auto(self) -> bool: ...
+
+
+RECENT_LIMIT = 50
+
+
+class SwitcherService(ServiceInterface):
+    """net.local.Switcher: класс активного окна от KWin-скрипта и управление из трея.
+
+    О нажатиях клавиш сервис ничего не знает и не отдаёт: только состояние и классы окон.
+    """
+
+    def __init__(self, on_focus: Callable[[str, bool], None], control: Control,
+                 on_reload: Callable[[], None]) -> None:
         super().__init__(SERVICE_NAME)
         self._on_focus = on_focus
-        self._on_toggle = on_toggle
+        self._control = control
+        self._on_reload = on_reload
+        self._recent: list[str] = []  # классы окон с запуска демона, последние первыми
+
+    def _remember(self, resource_class: str) -> None:
+        if not resource_class:
+            return
+        if resource_class in self._recent:
+            self._recent.remove(resource_class)
+        self._recent.insert(0, resource_class)
+        del self._recent[RECENT_LIMIT:]
+
+    def _state_changed(self) -> None:
+        self.StateChanged(*self._control.state())
 
     @dbus_method()
     def ActiveWindow(self, resource_class: DBusStr, fullscreen: DBusBool) -> None:
         """Класс активного окна ("" — окна нет) и признак полноэкранности."""
+        self._remember(resource_class)
         self._on_focus(resource_class, fullscreen)
 
     @dbus_method()
     def ToggleAuto(self) -> DBusBool:
-        return self._on_toggle()
+        enabled = self._control.toggle_auto()
+        self._state_changed()
+        return enabled
+
+    @dbus_method()
+    def GetState(self) -> "bb":
+        """(автоисправление, переключение одиночным Shift)."""
+        return self._control.state()
+
+    @dbus_method()
+    def SetAuto(self, enabled: DBusBool) -> None:
+        self._control.set_auto(enabled)
+        self._state_changed()
+
+    @dbus_method()
+    def SetSingleShift(self, enabled: DBusBool) -> None:
+        self._control.set_single_shift(enabled)
+        self._state_changed()
+
+    @dbus_method()
+    def ReloadRules(self) -> None:
+        """Перечитать apps.toml."""
+        self._on_reload()
+
+    @dbus_method()
+    def GetRecentWindows(self) -> "as":
+        """Классы окон, присланные KWin с запуска демона: без пустых и повторов, последние первыми."""
+        return list(self._recent)
+
+    @dbus_signal()
+    def StateChanged(self, auto: bool, single_shift: bool) -> "bb":
+        return auto, single_shift
 
 
 async def export_service(bus: MessageBus, service: SwitcherService) -> None:
