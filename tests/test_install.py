@@ -32,7 +32,17 @@ def test_daemon_entry_passes_fd(monkeypatch):
     assert calls == [7]
 
 
-@pytest.mark.parametrize("name", ["switcher_inputd.py", "switcher_daemon.py"])
+def test_tray_entry_calls_ui_main(monkeypatch):
+    pytest.importorskip("PyQt6")
+    from switcher.ui import app
+    monkeypatch.setattr(app, "main", lambda: 0)
+    with pytest.raises(SystemExit) as exit_info:
+        runpy.run_path(str(INSTALL / "switcher_tray.py"), run_name="__main__")
+    assert exit_info.value.code == 0
+
+
+@pytest.mark.parametrize("name", ["switcher_inputd.py", "switcher_daemon.py",
+                                  "switcher_tray.py"])
 def test_entry_adds_own_dir_to_path(name):
     """`python3 -I` не добавляет каталог скрипта в sys.path — точка входа делает это сама."""
     text = (INSTALL / name).read_text()
@@ -51,12 +61,24 @@ def test_unit_file():
     assert "ProtectHome" not in text and "PrivateTmp" not in text
 
 
-def test_toggle_desktop():
-    text = (INSTALL / "net.local.switcher-toggle.desktop").read_text()
-    assert ("Exec=busctl --user call net.local.Switcher /net/local/Switcher "
-            "net.local.Switcher ToggleAuto\n") in text
-    assert "X-KDE-GlobalAccel-CommandShortcut=true" in text
-    assert "NoDisplay=true" in text
+def test_toggle_desktop_removed():
+    """Ctrl+Pause больше нет: вкл/выкл — из трея."""
+    assert not (INSTALL / "net.local.switcher-toggle.desktop").exists()
+
+
+def test_tray_desktop_matches_app():
+    pytest.importorskip("PyQt6")
+    from switcher.ui.autostart import AUTOSTART_ID
+    from switcher.ui.app import EXEC_LINE
+    path = INSTALL / f"{AUTOSTART_ID}.desktop"
+    lines = path.read_text().splitlines()
+    assert lines[0] == "[Desktop Entry]"
+    assert f"Exec={EXEC_LINE}" in lines
+    assert "Exec=/usr/bin/python3 -I /usr/local/lib/switcher/switcher_tray.py" in lines
+    assert "Icon=input-keyboard" in lines
+    assert "Name=Switcher" in lines
+    assert "Type=Application" in lines
+    assert "X-KDE-autostart-after=panel" in lines
 
 
 # --- Makefile (только dry run) ---
@@ -83,8 +105,17 @@ def test_make_install_dry_run():
     assert "__pycache__" not in joined and ".pyc" not in joined
     assert "tests" not in joined
     for target in ("switcher/core/engine.py", "convert_layout.py",
-                   "switcher_inputd.py", "switcher_daemon.py"):
+                   "switcher_inputd.py", "switcher_daemon.py", "switcher_tray.py"):
         assert f"{LIB}/{target}" in joined
+    # Каждый модуль пакета, включая switcher/ui и switcher/ui/linux, — в установке.
+    pkg = INSTALL.parent / "switcher"
+    modules = sorted(p.relative_to(INSTALL.parent).as_posix() for p in pkg.rglob("*.py")
+                     if "__pycache__" not in p.parts)
+    assert "switcher/ui/app.py" in modules and "switcher/ui/linux/dbus_control.py" in modules
+    for module in modules:
+        assert f"{LIB}/{module}" in joined, module
+    pacman = [l for l in lines if l.startswith("pacman -S")]
+    assert len(pacman) == 1 and "python-pyqt6" in pacman[0].split()
     conf = [l for l in lines if l.endswith("/etc/switcher/inputd.conf")]
     assert len(conf) == 1 and "/someone/" in conf[0] and "-m 644" in conf[0]
     assert "systemctl enable --now switcher-inputd" in out.stdout
@@ -97,3 +128,79 @@ def test_make_install_refuses_root_or_empty(user):
                          capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
     assert out.returncode != 0
     assert "systemctl" not in out.stdout
+
+
+# --- user-setup.sh и правка опций kxkbrc ---
+
+def test_user_setup_syntax():
+    out = subprocess.run(["bash", "-n", str(INSTALL / "user-setup.sh")],
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+
+
+def test_user_setup_calls_kxkb_options_and_reload():
+    text = (INSTALL / "user-setup.sh").read_text()
+    assert "kxkb_options.py" in text
+    assert "grp:caps_toggle" in text
+    assert "org.kde.keyboard.reloadConfig" in text
+    assert "перезайдите в сессию" in text
+    assert 'TRAY_ID="net.local.switcher-tray"' in text
+
+
+def _kxkb():
+    sys.path.insert(0, str(INSTALL))
+    try:
+        import kxkb_options
+    finally:
+        sys.path.remove(str(INSTALL))
+    return kxkb_options
+
+
+@pytest.mark.parametrize("options, expected", [
+    ("grp:caps_toggle", ""),
+    ("grp:caps_toggle,compose:ralt", "compose:ralt"),
+    ("terminate:ctrl_alt_bksp,grp:caps_toggle,compose:ralt",
+     "terminate:ctrl_alt_bksp,compose:ralt"),
+    ("compose:ralt,grp_led:caps", "compose:ralt,grp_led:caps"),
+    ("", ""),
+    (" grp:caps_toggle , compose:ralt ", "compose:ralt"),
+    ("grp:caps_toggle,grp:caps_toggle,ctrl:nocaps", "ctrl:nocaps"),
+])
+def test_remove_option(options, expected):
+    kxkb = _kxkb()
+    assert kxkb.remove_option(options, "grp:caps_toggle") == expected
+    assert kxkb.remove_option(expected, "grp:caps_toggle") == expected  # идемпотентно
+
+
+@pytest.mark.parametrize("options, expected", [
+    ("", "grp:caps_toggle"),
+    ("compose:ralt", "compose:ralt,grp:caps_toggle"),
+    ("compose:ralt,grp:caps_toggle,ctrl:x", "compose:ralt,grp:caps_toggle,ctrl:x"),
+])
+def test_add_option(options, expected):
+    kxkb = _kxkb()
+    assert kxkb.add_option(options, "grp:caps_toggle") == expected
+    assert kxkb.add_option(expected, "grp:caps_toggle") == expected
+
+
+def test_remove_does_not_match_prefix():
+    kxkb = _kxkb()
+    assert kxkb.remove_option("grp:caps_toggle_x", "grp:caps_toggle") == "grp:caps_toggle_x"
+
+
+@pytest.mark.parametrize("args, expected", [
+    (["remove", "grp:caps_toggle", "a:b,grp:caps_toggle,c:d"], "a:b,c:d\n"),
+    (["add", "grp:caps_toggle", "a:b"], "a:b,grp:caps_toggle\n"),
+    (["remove", "grp:caps_toggle", ""], "\n"),
+])
+def test_kxkb_cli(args, expected):
+    out = subprocess.run([sys.executable, "-I", str(INSTALL / "kxkb_options.py"), *args],
+                         capture_output=True, text=True, timeout=2)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout == expected
+
+
+def test_kxkb_cli_bad_usage():
+    out = subprocess.run([sys.executable, "-I", str(INSTALL / "kxkb_options.py"), "drop", "x", ""],
+                         capture_output=True, text=True, timeout=2)
+    assert out.returncode == 2

@@ -1,16 +1,35 @@
 #!/usr/bin/env bash
-# Пользовательская часть установки: скрипт KWin и сочетание Ctrl+Pause.
+# Пользовательская часть установки: скрипт KWin, трей, обычный Caps Lock, уборка Pause.
 # Запускать БЕЗ sudo, после root-части (sudo -A make -C install install).
-# Повторный запуск безопасен. `--uninstall` — откатить всё обратно.
+# Повторный запуск безопасен. `--uninstall` — откатить (кроме Pause: см. README).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(dirname "$HERE")"
 SCRIPT_ID="switcher-activewindow"
 SCRIPT_DIR="$REPO/kwin/$SCRIPT_ID"
-DESKTOP="net.local.switcher-toggle.desktop"
-APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-SHORTCUT="Ctrl+Pause"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+APPS="$DATA_HOME/applications"
+DATA="$DATA_HOME/switcher"
+BACKUP="$DATA/backup"
+
+TRAY_ID="net.local.switcher-tray"
+TRAY_DESKTOP="$TRAY_ID.desktop"
+TRAY_SCRIPT="/usr/local/lib/switcher/switcher_tray.py"
+AUTOSTART="$CONFIG_HOME/autostart"
+
+CONVERT_DESKTOP="net.local.switcher-convert.desktop"
+TOGGLE_DESKTOP="net.local.switcher-toggle.desktop"
+# Старая привязка Pause (convert) и Ctrl+Pause (toggle): файлы и сочетания убираются.
+OLD_FILES=(
+    "$APPS/$CONVERT_DESKTOP"
+    "$APPS/switcher-convert.desktop"
+    "$HOME/.local/bin/switcher-convert"
+)
+OLD_SHORTCUTS=("$CONVERT_DESKTOP" "$TOGGLE_DESKTOP")
+
+CAPS_OPTION="grp:caps_toggle"
 
 if [[ $EUID -eq 0 ]]; then
     echo "user-setup.sh: запускать от своего пользователя, без sudo" >&2
@@ -18,10 +37,12 @@ if [[ $EUID -eq 0 ]]; then
 fi
 
 reload_kwin() {
-    qdbus6 org.kde.KWin /KWin reconfigure >/dev/null
+    timeout 2 qdbus6 org.kde.KWin /KWin reconfigure >/dev/null || true
 }
 
-install_all() {
+# --- KWin-скрипт ---
+
+install_kwin_script() {
     if kpackagetool6 --type=KWin/Script --show "$SCRIPT_ID" >/dev/null 2>&1; then
         kpackagetool6 --type=KWin/Script --upgrade "$SCRIPT_DIR"
     else
@@ -29,29 +50,117 @@ install_all() {
     fi
     kwriteconfig6 --file kwinrc --group Plugins --key "${SCRIPT_ID}Enabled" true
     reload_kwin
-
-    mkdir -p "$APPS"
-    install -m 644 "$HERE/$DESKTOP" "$APPS/$DESKTOP"
-    # Так же, как хранится привязка Pause у net.local.switcher-convert.desktop.
-    kwriteconfig6 --file kglobalshortcutsrc --group services --group "$DESKTOP" \
-        --key _launch "$SHORTCUT"
-
-    echo "Готово: скрипт KWin $SCRIPT_ID включён, $SHORTCUT → вкл/выкл автопереключение."
-    echo "Если $SHORTCUT не срабатывает — перезайти в сессию."
 }
 
-uninstall_all() {
+remove_kwin_script() {
     if kpackagetool6 --type=KWin/Script --show "$SCRIPT_ID" >/dev/null 2>&1; then
         kpackagetool6 --type=KWin/Script --remove "$SCRIPT_ID"
     fi
     kwriteconfig6 --file kwinrc --group Plugins --key "${SCRIPT_ID}Enabled" --delete
     reload_kwin
+}
 
-    rm -f "$APPS/$DESKTOP"
-    kwriteconfig6 --file kglobalshortcutsrc --group services --group "$DESKTOP" \
+# --- Pause / Ctrl+Pause ---
+
+# Бэкап никогда не перезаписывается: повторный запуск (файлы уже удалены, сочетаний уже
+# нет) не должен затереть первую копию пустотой.
+backup_pause() {
+    [[ -d "$DATA" ]] || install -d -m 700 "$DATA"
+    install -d -m 700 "$BACKUP"
+    local src dst id value
+    for src in "${OLD_FILES[@]}"; do
+        dst="$BACKUP/$(basename "$src")"
+        if [[ -e "$src" || -L "$src" ]] && [[ ! -e "$dst" && ! -L "$dst" ]]; then
+            cp -a -- "$src" "$dst"
+        fi
+    done
+    for id in "${OLD_SHORTCUTS[@]}"; do
+        value="$(kreadconfig6 --file kglobalshortcutsrc --group services --group "$id" \
+            --key _launch)"
+        [[ -n "$value" ]] || continue
+        # Строка «id=сочетание»; уже сохранённая строка для id не меняется.
+        if ! awk -F= -v id="$id" '$1 == id { found = 1 } END { exit !found }' \
+                "$BACKUP/shortcuts.txt" 2>/dev/null; then
+            printf '%s=%s\n' "$id" "$value" >>"$BACKUP/shortcuts.txt"
+            chmod 600 "$BACKUP/shortcuts.txt"
+        fi
+    done
+}
+
+remove_pause() {
+    local id
+    rm -f -- "${OLD_FILES[@]}" "$APPS/$TOGGLE_DESKTOP"
+    for id in "${OLD_SHORTCUTS[@]}"; do
+        kwriteconfig6 --file kglobalshortcutsrc --group services --group "$id" \
+            --key _launch --delete
+    done
+}
+
+# --- Caps Lock (kxkbrc) ---
+
+# $1: remove|add. Остальные опции и их порядок сохраняет kxkb_options.py.
+edit_caps_option() {
+    local old new
+    old="$(kreadconfig6 --file kxkbrc --group Layout --key Options)"
+    new="$(/usr/bin/python3 -I "$HERE/kxkb_options.py" "$1" "$CAPS_OPTION" "$old")"
+    if [[ "$new" != "$old" ]]; then
+        kwriteconfig6 --file kxkbrc --group Layout --key Options "$new"
+        timeout 2 dbus-send --session --type=signal /Layouts \
+            org.kde.keyboard.reloadConfig || true
+    fi
+    if [[ "$1" == remove ]]; then
+        echo "Если Caps Lock всё ещё переключает раскладку — перезайдите в сессию."
+    else
+        echo "Если Caps Lock не переключает раскладку — перезайдите в сессию."
+    fi
+}
+
+# --- трей ---
+
+tray_running() {
+    pgrep -u "$EUID" -f "$TRAY_SCRIPT" >/dev/null
+}
+
+start_tray() {
+    install -d "$AUTOSTART"
+    install -m 644 "$HERE/$TRAY_DESKTOP" "$AUTOSTART/$TRAY_DESKTOP"
+    if [[ ! -f "$TRAY_SCRIPT" ]]; then
+        echo "Нет $TRAY_SCRIPT: сначала root-часть (make install)." >&2
+        return 0
+    fi
+    # Второй экземпляр трей и сам не запустит (lock), проверка — чтобы не плодить процессы.
+    if ! tray_running; then
+        setsid -f /usr/bin/python3 -I "$TRAY_SCRIPT" </dev/null >/dev/null 2>&1
+    fi
+}
+
+stop_tray() {
+    rm -f -- "$AUTOSTART/$TRAY_DESKTOP"
+    pkill -u "$EUID" -f "$TRAY_SCRIPT" || true
+}
+
+install_all() {
+    install_kwin_script
+    backup_pause
+    remove_pause
+    edit_caps_option remove
+    start_tray
+
+    echo "Готово: скрипт KWin $SCRIPT_ID включён, трей Switcher в автозапуске и запущен."
+    echo "Pause и Ctrl+Pause убраны (бэкап: $BACKUP), Caps Lock — обычный."
+}
+
+uninstall_all() {
+    stop_tray
+    edit_caps_option add
+    remove_kwin_script
+    # Остатки старой установки, если install_all не запускался; Pause не восстанавливаем.
+    rm -f -- "$APPS/$TOGGLE_DESKTOP"
+    kwriteconfig6 --file kglobalshortcutsrc --group services --group "$TOGGLE_DESKTOP" \
         --key _launch --delete
 
-    echo "Удалено: скрипт KWin $SCRIPT_ID и привязка $SHORTCUT."
+    echo "Удалено: трей из автозапуска, скрипт KWin $SCRIPT_ID; Caps Lock снова"
+    echo "переключает раскладку. Pause не восстановлен — бэкап остался в $BACKUP."
 }
 
 case "${1:-}" in

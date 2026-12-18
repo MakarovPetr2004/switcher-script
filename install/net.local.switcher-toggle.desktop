@@ -1,7 +1,0 @@
-[Desktop Entry]
-Exec=busctl --user call net.local.Switcher /net/local/Switcher net.local.Switcher ToggleAuto
-Name=switcher-toggle
-NoDisplay=true
-StartupNotify=false
-Type=Application
-X-KDE-GlobalAccel-CommandShortcut=true

@@ -6,7 +6,7 @@ LIB := /usr/local/lib/switcher
 ETC := /etc/switcher
 UNIT := /etc/systemd/system/switcher-inputd.service
 SERVICE := switcher-inputd
-DEPS := python-evdev python-dbus-fast hunspell-ru hunspell-en_us
+DEPS := python-evdev python-dbus-fast python-pyqt6 hunspell-ru hunspell-en_us
 
 # Пользователь, от имени которого inputd запускает демон сессии: тот, кто вызвал sudo.
 USER_NAME ?= $(SUDO_USER)
@@ -14,7 +14,7 @@ USER_NAME ?= $(SUDO_USER)
 # Только исходники пакета: без __pycache__ и .pyc; тесты лежат вне switcher/.
 PKG_FILES := $(shell cd $(SRC) && find switcher -type f -name '*.py' -not -path '*/__pycache__/*' | LC_ALL=C sort)
 PKG_DIRS := $(sort $(patsubst %/,%,$(dir $(PKG_FILES))))
-TOP_FILES := convert_layout.py install/switcher_inputd.py install/switcher_daemon.py
+TOP_FILES := convert_layout.py install/switcher_inputd.py install/switcher_daemon.py install/switcher_tray.py
 
 DIR := install -d -o root -g root -m 755
 FILE := install -o root -g root -m 644
