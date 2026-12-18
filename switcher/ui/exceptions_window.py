@@ -27,6 +27,7 @@ def _tab(caption: str) -> tuple[QWidget, QLabel, QListWidget, QPushButton, QPush
     page = QWidget()
     items = QListWidget()
     items.setAlternatingRowColors(True)
+    items.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)  # длинное — «…»
     plus_minus = QFrame()
     plus_minus.setObjectName("plusMinus")
     plus, minus = QPushButton("+", plus_minus), QPushButton("−", plus_minus)
@@ -38,6 +39,7 @@ def _tab(caption: str) -> tuple[QWidget, QLabel, QListWidget, QPushButton, QPush
     pair.addWidget(minus)
     label = QLabel(caption)
     label.setObjectName("muted")
+    label.setStyleSheet("font-size: 11pt;")
     bottom = QHBoxLayout()
     bottom.addWidget(plus_minus)
     bottom.addSpacing(16)

@@ -217,6 +217,8 @@ def test_exceptions_tabs_and_captions(qapp, tmp_path):
     assert window.words_caption.objectName() == window.programs_caption.objectName() == "muted"
     assert window.error_label.objectName() == "danger"
     assert window.words_list.alternatingRowColors() and window.programs_list.alternatingRowColors()
+    off = Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    assert window.programs_list.horizontalScrollBarPolicy() == off
     assert window.words_plus.parent().objectName() == "plusMinus"
     assert window.words_minus.parent() is window.words_plus.parent()
 
