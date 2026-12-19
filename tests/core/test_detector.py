@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 
 from convert_layout import RU_TO_EN
@@ -166,7 +168,11 @@ def test_empty():
 
 
 def real_dictionaries():
-    """Настоящие словари платформы или skip. Сейчас — hunspell (Linux); macOS добавит Task 7."""
+    """Настоящие словари платформы (macOS — NSSpellChecker, Linux — hunspell) или skip."""
+    if sys.platform == "darwin":
+        from switcher.macos.dictionary import load_dictionaries
+
+        return load_dictionaries()
     try:
         from switcher.linux.hunspell import load_dictionaries
 
