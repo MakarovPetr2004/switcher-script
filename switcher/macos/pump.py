@@ -61,7 +61,8 @@ class Pump:
         self._focus = FocusChanged("")
         # Сон: уведомления о нём, о смене окна и о пробуждении приходят в любом порядке, а смена
         # окна снимает метку движка. Поэтому помним сами до первого нажатия в программе; сочетания
-        # (Cmd+S) не в счёт: по ним движок тоже забывает и слово, и метку.
+        # (Cmd+S) не в счёт: по ним движок тоже забывает и слово, и метку. Так же помним сбой
+        # перехвата.
         self._word_cut = False  # слово не закончили, а движок о нём забыл
         self._skip_first = False  # первое слово не исправлять
         self._doubt = False  # тоже, но пропуск снимут, если нажатий мимо перехвата не было
@@ -153,12 +154,14 @@ class Pump:
     def _dispatch(self, item: Item) -> None:
         if isinstance(item, FocusChanged):
             self._focus = item
+        lost = isinstance(item, TapLost) and not item.stopped  # нажатия могли пройти мимо
+        self._skip_first |= lost
         if self._suspended:
             return
         if isinstance(item, TapLost):
             cut = self._engine.mid_word()
             self._handle(self._focus)
-            if cut:  # начало слова осталось на экране: хвост за целое слово не принимать
+            if lost or cut:  # начало слова на экране: хвост за целое слово не принимать
                 self._engine.lose_position()
             return
         if isinstance(item, Press):

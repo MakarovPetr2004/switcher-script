@@ -219,7 +219,7 @@ class Service(QObject):
             return
         self._runtime.tap.stop()
         log.info("перехват остановлен")
-        self._runtime.pump.put(TapLost())
+        self._runtime.pump.put(TapLost(stopped=True))
         self._runtime.pump.drain()
 
     # Исключение из обработчиков ниже ушло бы в Objective-C, а оттуда вместе с сообщением —

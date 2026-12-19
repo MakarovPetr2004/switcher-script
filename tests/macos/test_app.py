@@ -711,6 +711,18 @@ def test_first_word_after_wake_is_fixed(system, runtime, service):
     assert text(system.posted) == "привет"
 
 
+def test_first_word_after_tap_lost_is_skipped_despite_focus(system, runtime, service):
+    """Система отключала перехват: в отличие от остановки службой, могло пройти мимо."""
+    service.start()
+    type_word(runtime, "Space")
+    runtime.tap.sink(TapLost())
+    runtime.focus.send(FocusChanged(""))
+    runtime.focus.send(EDITOR)
+    type_word(runtime, *GHBDTN, "Space")
+    runtime.pump.drain()
+    assert system.posted == []
+
+
 def test_first_word_after_wake_is_skipped_if_key_was_missed(system, runtime, service):
     service.start()
     type_word(runtime, "Space")

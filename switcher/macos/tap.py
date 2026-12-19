@@ -78,7 +78,11 @@ class Press:
 
 @dataclass(frozen=True)
 class TapLost:
-    """Перехват отключался: часть нажатий могла пройти мимо."""
+    """Перехват отключался: часть нажатий могла пройти мимо.
+
+    stopped — остановила его служба: было ли что-то мимо, она выясняет сама (missed_press)."""
+
+    stopped: bool = False
 
 
 def translate(raw: RawEvent, t: float) -> Key | Click | None:

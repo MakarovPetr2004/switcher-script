@@ -490,7 +490,7 @@ def test_lost_modifier_release_is_restored(world):
 @pytest.mark.parametrize("act", [Act.DOWN, Act.REPEAT])
 def test_shift_held_through_reset_is_restored(world, act):
     world.key("ShiftLeft")
-    world.pump.put(TapLost())
+    world.pump.put(TapLost(stopped=True))
     world.hit("KeyG", held=["ShiftLeft"], act=act)
     world.now += 0.05
     world.key("ShiftLeft", Act.UP)
@@ -599,12 +599,43 @@ def test_tail_of_word_cut_by_lost_tap_is_not_fixed(world, losses):
     assert world.replaces == 1
 
 
-def test_word_after_lost_tap_between_words_is_fixed(world):
-    world.press("KeyA", "Space")
-    world.pump.put(TapLost())
-    world.press(*GHBDTN, "Space")
+def test_word_after_stopped_tap_between_words_is_fixed(world):
+    """Перехват остановили мы сами: прошло ли что-то мимо, выясняет служба."""
+    world.hit("KeyA", "Space")
+    world.pump.put(TapLost(stopped=True))
+    world.hit(*GHBDTN, "Space")
     world.pump.drain()
     assert world.replaces == 1
+
+
+def visit_other_window(world):
+    world.pump.focus(FocusChanged(""))
+    world.pump.focus(APP)
+
+
+@pytest.mark.parametrize("between", [lambda world: None, visit_other_window])
+def test_word_after_lost_tap_between_words_is_not_fixed(world, between):
+    """Начало слова могло пройти мимо, пока перехват не работал."""
+    world.hit("KeyA", "Space")
+    world.pump.put(TapLost())
+    between(world)
+    world.hit(*GHBDTN, "Space")
+    world.pump.drain()
+    assert world.replaces == 0
+    world.hit(*GHBDTN, "Space")
+    world.pump.drain()
+    assert world.replaces == 1
+
+
+def test_tap_lost_in_password_field_is_remembered(world):
+    world.secure = True
+    world.pump.drain()
+    world.pump.put(TapLost())
+    world.pump.drain()
+    world.secure = False
+    world.hit(*GHBDTN, "Space")
+    world.pump.drain()
+    assert world.replaces == 0
 
 
 def test_put_from_other_thread_keeps_order(world):
