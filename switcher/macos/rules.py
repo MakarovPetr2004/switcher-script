@@ -3,15 +3,21 @@
 from switcher.core.rules import BuiltinRules, Mode
 
 # Ключи в нижнем регистре, как в core.rules.
+
+# Терминалы: слова исправляются, как везде, а выделенный текст не трогаем. Добавленный
+# в «Исключения» терминал получает режим terminal.
+TERMINALS = frozenset({
+    "com.apple.terminal",  # mdls Terminal.app
+    "com.googlecode.iterm2",  # Info.plist в архиве с iterm2.com
+    "com.mitchellh.ghostty",  # ghostty: src/build_config.zig
+    "net.kovidgoyal.kitty",  # kitty: setup.py
+    "com.github.wez.wezterm",  # wezterm: assets/macos/WezTerm.app
+    "org.alacritty",  # alacritty: extra/osx/Alacritty.app
+    "dev.warp.warp-stable",  # docs.warp.dev, удаление программы
+})
+
 MACOS_RULES = BuiltinRules(
     apps={
-        "com.apple.terminal": Mode.TERMINAL,  # mdls Terminal.app
-        "com.googlecode.iterm2": Mode.TERMINAL,  # Info.plist в архиве с iterm2.com
-        "com.mitchellh.ghostty": Mode.TERMINAL,  # ghostty: src/build_config.zig
-        "net.kovidgoyal.kitty": Mode.TERMINAL,  # kitty: setup.py
-        "com.github.wez.wezterm": Mode.TERMINAL,  # wezterm: assets/macos/WezTerm.app
-        "org.alacritty": Mode.TERMINAL,  # alacritty: extra/osx/Alacritty.app
-        "dev.warp.warp-stable": Mode.TERMINAL,  # docs.warp.dev, удаление программы
         "com.apple.dt.xcode": Mode.MANUAL,  # macOS: CoreTypes.bundle, Exceptions.plist
         "com.microsoft.vscode": Mode.MANUAL,  # Info.plist в архиве с code.visualstudio.com
         "com.todesktop.230313mzl4w4u92": Mode.MANUAL,  # Cursor: cursor.com/docs, MDM
@@ -31,4 +37,5 @@ MACOS_RULES = BuiltinRules(
     prefixes={
         "com.jetbrains.": Mode.MANUAL,  # intellij-community: bundleIdentifier в *Properties.kt
     },
+    no_selection=TERMINALS,
 )

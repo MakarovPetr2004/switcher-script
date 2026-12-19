@@ -68,7 +68,7 @@ class Recorder:
 
 class Harness:
     def __init__(self, tmp_path, app="org.telegram.desktop", layout="us", selection=None,
-                 apps=None, dicts=DICTS, **engine_args):
+                 apps=None, dicts=DICTS, no_selection=frozenset(), **engine_args):
         self.port = Recorder(layout, selection)
         self.exceptions = ExceptionStore(tmp_path / "exceptions.txt")
         self.state = StateStore(tmp_path / "state.json")
@@ -77,7 +77,7 @@ class Harness:
             layouts=self.port,
             selection=self.port,
             dicts=dicts,
-            rules=AppRules({**DEFAULT_APPS, **(apps or {})}, dict(DEFAULT_PREFIXES)),
+            rules=AppRules({**DEFAULT_APPS, **(apps or {})}, dict(DEFAULT_PREFIXES), no_selection),
             exceptions=self.exceptions,
             state=self.state,
             **engine_args,
@@ -434,6 +434,24 @@ def test_more_terminals_never_use_selection(tmp_path, terminal):
     h = Harness(tmp_path, app=terminal, selection="ru")
     h.double_tap()
     assert h.port.selection_calls == 0
+
+
+def test_no_selection_program_works_like_usual_one(tmp_path):
+    """Слова, откат и самообучение — как везде; выделение — никогда."""
+    h = Harness(tmp_path, app="Some.Terminal", selection="ru",
+                no_selection=frozenset({"some.terminal"}))
+    h.double_tap()
+    assert h.port.selection_calls == 0
+    assert h.port.calls == [("set", "ru"), ("set", "us")]
+    del h.port.calls[:]
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == AUTOFIX
+    h.double_tap()
+    assert h.port.calls[-1] == ("replace", LEFT, 6, strokes(GHBDTN) + RIGHT)
+    assert "ghbdtn" in h.exceptions
+    h.engine.handle(FocusChanged("org.telegram.desktop"))
+    h.double_tap()
+    assert h.port.selection_calls == 1
 
 
 # --- двойной тап на смешанном слове ---

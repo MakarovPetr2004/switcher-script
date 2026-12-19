@@ -41,10 +41,15 @@ UNKNOWN_MODE = Mode.AUTO
 
 @dataclass(frozen=True)
 class BuiltinRules:
-    """Встроенные правила платформы: точные классы окон и префиксы (ключи в нижнем регистре)."""
+    """Встроенные правила платформы: точные классы окон и префиксы (ключи в нижнем регистре).
+
+    no_selection — программы, где выделенный текст не трогаем при любом режиме, в том числе
+    выбранном человеком: в терминале перевод вставился бы в командную строку.
+    """
 
     apps: Mapping[str, Mode]
     prefixes: Mapping[str, Mode]
+    no_selection: frozenset[str] = frozenset()
 
 
 LINUX_RULES = BuiltinRules(DEFAULT_APPS, DEFAULT_PREFIXES)
@@ -67,9 +72,11 @@ def _parse_section(section: object, name: str, target: dict[str, Mode]) -> None:
 
 
 class AppRules:
-    def __init__(self, apps: dict[str, Mode], prefixes: dict[str, Mode]) -> None:
+    def __init__(self, apps: dict[str, Mode], prefixes: dict[str, Mode],
+                 no_selection: frozenset[str] = frozenset()) -> None:
         self._apps = apps
         self._prefixes = prefixes
+        self._no_selection = no_selection
 
     @classmethod
     def load(cls, path: Path, builtin: BuiltinRules = LINUX_RULES) -> "AppRules":
@@ -78,13 +85,17 @@ class AppRules:
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return cls(apps, prefixes)
+            return cls(apps, prefixes, builtin.no_selection)
         except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             _warn(f"не удалось прочитать {path}: {exc}; используются умолчания")
-            return cls(apps, prefixes)
+            return cls(apps, prefixes, builtin.no_selection)
         _parse_section(data.get("apps", {}), "apps", apps)
         _parse_section(data.get("prefixes", {}), "prefixes", prefixes)
-        return cls(apps, prefixes)
+        return cls(apps, prefixes, builtin.no_selection)
+
+    def selection_allowed(self, app_class: str) -> bool:
+        """Можно ли в программе переводить выделенное; режим проверяется отдельно."""
+        return app_class.lower() not in self._no_selection
 
     def mode_for(self, app_class: str, fullscreen: bool = False) -> Mode:
         """Пустой класс (экран блокировки, нет окна) — OFF. Явные правила важнее всего;

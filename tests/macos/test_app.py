@@ -266,7 +266,7 @@ def test_macos_rules_and_user_file(system, tmp_path):
     path.parent.mkdir(parents=True)
     path.write_text('[apps]\n"org.telegram.desktop" = "off"\n')
     runtime = app.build_engine(tmp_path)
-    for name in ("com.apple.Terminal", "org.telegram.desktop"):
+    for name in ("com.apple.dt.Xcode", "org.telegram.desktop"):
         runtime.focus.send(FocusChanged(name))
         type_word(runtime, *GHBDTN, "Space")
         runtime.pump.drain()
@@ -400,8 +400,18 @@ def test_reload_rules_uses_macos_defaults(system, runtime, tmp_path):
     assert type_in("org.telegram.desktop") == "привет"
     runtime.control.reload_rules()
     assert type_in("org.telegram.desktop") == ""
-    assert type_in("com.apple.Terminal") == ""
+    assert type_in("com.apple.dt.Xcode") == ""
     assert type_in("com.apple.Notes") == "привет"
+
+
+def test_terminal_words_are_fixed_and_selection_is_not_touched(system, runtime):
+    system.selection.answer = "ghbdtn"
+    runtime.focus.send(FocusChanged("com.apple.Terminal"))
+    double_shift(runtime)
+    assert system.posted == [] and system.selection.count == 0
+    type_word(runtime, *GHBDTN, "Space")
+    runtime.pump.drain()
+    assert text(system.posted) == "привет"
 
 
 # --- раскладка
@@ -1001,7 +1011,8 @@ def test_exceptions_window_uses_macos_catalog(system, service, ui, monkeypatch):
     choose(ui, "Исключения")
     rows = [ui.exceptions.programs_list.item(i).toolTip()
             for i in range(ui.exceptions.programs_list.count())]
-    assert "com.apple.terminal" in rows and "org.kde.konsole" not in rows
+    assert "com.microsoft.vscode" in rows
+    assert "com.apple.terminal" not in rows and "org.kde.konsole" not in rows
     assert ui.exceptions._icon is interface.bundle_icon
 
 

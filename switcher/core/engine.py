@@ -224,7 +224,8 @@ class Engine:
             if self._may_edit():
                 self._convert_last_word()
             return
-        if self._mode in (Mode.AUTO, Mode.MANUAL) and self._may_edit():
+        if (self._mode in (Mode.AUTO, Mode.MANUAL)
+                and self._rules.selection_allowed(self._focus.app_class) and self._may_edit()):
             language = self._selection.convert_if_selected()
             if language is not None:
                 self._set_layout(language)

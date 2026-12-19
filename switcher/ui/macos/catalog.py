@@ -8,8 +8,7 @@ from PyQt6.QtCore import QFileInfo
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QFileIconProvider
 
-from switcher.core.rules import Mode
-from switcher.macos.rules import MACOS_RULES
+from switcher.macos.rules import TERMINALS
 from switcher.ui.catalog import AppEntry
 
 _NAME_KEYS = ("CFBundleDisplayName", "CFBundleName")
@@ -54,7 +53,7 @@ def _read_entry(path: Path) -> AppEntry | None:
         name=_russian_name(path / "Contents/Resources") or _text(info, *_NAME_KEYS) or path.stem,
         icon=str(path),
         app_class=app_class,
-        terminal=MACOS_RULES.apps.get(app_class.lower()) is Mode.TERMINAL,
+        terminal=app_class.lower() in TERMINALS,
     )
 
 
