@@ -82,7 +82,9 @@ def test_login_item_needs_approval_raises(status):
     item = LoginItem(FakeService(status, after=REQUIRES_APPROVAL))
     with pytest.raises(OSError) as error:
         item.set_enabled(True)
-    assert str(error.value) == "разрешите MSwitcher в «Основные → Объекты входа»"
+    # раздел называется по-разному в разных версиях macOS
+    assert str(error.value) == ("разрешите MSwitcher в «Системные настройки → Основные», раздел "
+                                "«Объекты входа» или «Объекты входа и расширения»")
 
 
 def test_login_item_waiting_for_approval_can_be_turned_off():

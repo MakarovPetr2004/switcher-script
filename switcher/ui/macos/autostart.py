@@ -12,7 +12,9 @@ from switcher.core.guard import log_failure
 
 log = logging.getLogger("switcher")
 
-_NEEDS_APPROVAL = "разрешите MSwitcher в «Основные → Объекты входа»"
+# в новых версиях macOS раздел называется вторым именем
+_NEEDS_APPROVAL = ("разрешите MSwitcher в «Системные настройки → Основные», раздел "
+                   "«Объекты входа» или «Объекты входа и расширения»")
 _REFUSED = "macOS не разрешила изменить автозапуск"
 
 

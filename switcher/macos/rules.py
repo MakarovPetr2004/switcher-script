@@ -16,6 +16,9 @@ MACOS_RULES = BuiltinRules(
         "com.microsoft.vscode": Mode.MANUAL,  # Info.plist в архиве с code.visualstudio.com
         "com.todesktop.230313mzl4w4u92": Mode.MANUAL,  # Cursor: cursor.com/docs, MDM
         "dev.zed.zed": Mode.MANUAL,  # zed: crates/zed/Cargo.toml
+        "com.google.android.studio": Mode.MANUAL,  # Homebrew cask android-studio
+        "com.sublimetext.4": Mode.MANUAL,  # Homebrew cask sublime-text
+        "com.sublimetext.3": Mode.MANUAL,  # Homebrew cask sublime-text
         "com.valvesoftware.steam": Mode.OFF,  # Info.plist в steam.dmg
         # пароли
         "com.1password.1password": Mode.OFF,  # Info.plist в архиве с 1password.com
