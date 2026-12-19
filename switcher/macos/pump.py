@@ -13,12 +13,16 @@ from collections.abc import Callable
 from switcher.core.engine import Engine
 from switcher.core.events import Act, Click, FocusChanged, Key, LayoutChanged
 from switcher.core.guard import Event, guarded, log_failure
+from switcher.core.keymap import PRINTABLE_CODES
 from switcher.core.ports import Layouts
 from switcher.macos.tap import MODIFIERS, Press, TapLost
 
 MAX_AGE = 0.3  # секунды: правку по более старому событию не начинаем
 _NOT_A_TAP = 1.0  # секунды: заведомо дольше тапа Shift
 _COMBO_MODIFIERS = MODIFIERS - {"ShiftLeft", "ShiftRight"}  # нажатие с ними — сочетание
+# При удержании macOS показывает одну букву или меню акцентов, а повторы всё равно присылает.
+# Пробел повторяется и на экране.
+_REPEAT_UNSEEN = PRINTABLE_CODES - {"Space"}
 
 Item = Key | Press | Click | LayoutChanged | FocusChanged | TapLost
 
@@ -66,6 +70,7 @@ class Pump:
         self._word_cut = False  # слово не закончили, а движок о нём забыл
         self._skip_first = False  # первое слово не исправлять
         self._doubt = False  # тоже, но пропуск снимут, если нажатий мимо перехвата не было
+        self._letter_held = False  # в слове удерживали букву: сколько их на экране, неизвестно
         # до первой проверки раскладка неизвестна: программа могла стартовать на третьей
         self._suspended = True
         # в очереди прошла смена на третью раскладку, обратной ещё не было
@@ -195,6 +200,12 @@ class Pump:
             # ошибка могла случиться посреди правки: что осталось на экране, неизвестно
             self._engine.lose_position()
             raise
+        if isinstance(event, Key) and event.act is Act.REPEAT and event.code in _REPEAT_UNSEEN:
+            self._letter_held = True
+        if self._letter_held:  # до конца слова: иначе его хвост сошёл бы за целое
+            self._letter_held = self._engine.mid_word()
+            if self._letter_held:
+                self._engine.lose_position()
 
     def _sync_modifiers(self, press: Press) -> None:
         """Дослать движку нажатия и отпускания модификаторов, которых он не видел.

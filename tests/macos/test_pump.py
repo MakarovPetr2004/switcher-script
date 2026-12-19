@@ -496,6 +496,9 @@ def test_shift_held_through_reset_is_restored(world, act):
     world.key("ShiftLeft", Act.UP)
     world.pump.drain()
     assert world.sets == []  # это не тап
+    if act is Act.REPEAT:  # слово с повтором буквы не исправляется
+        assert Key("ShiftLeft", Act.DOWN, 9.0) in world.handled
+        return
     world.hit(*GHBDTN[1:], "Space")
     world.pump.drain()
     assert [stroke.shift for stroke in world.printed[0][:6]] == [True] + [False] * 5
@@ -636,6 +639,76 @@ def test_tap_lost_in_password_field_is_remembered(world):
     world.hit(*GHBDTN, "Space")
     world.pump.drain()
     assert world.replaces == 0
+
+
+# --- автоповтор: на экране одна буква или меню акцентов, а не столько букв, сколько повторов
+
+
+def hold(world, code, repeats=3, held=()):
+    world.pump.put(Press(Key(code, Act.DOWN, world.now), frozenset(held)))
+    for _ in range(repeats):
+        world.pump.put(Press(Key(code, Act.REPEAT, world.now), frozenset(held)))
+    world.key(code, Act.UP)
+
+
+@pytest.mark.parametrize("position", range(len(GHBDTN)))
+@pytest.mark.parametrize("space", [True, False])
+def test_word_with_held_letter_is_left_alone(world, position, space):
+    world.hit("Space", *GHBDTN[:position])
+    hold(world, GHBDTN[position])
+    world.hit(*GHBDTN[position + 1:], *(["Space"] if space else []))
+    world.pump.drain()
+    world.tap_shift()
+    world.tap_shift()
+    assert world.replaces == 0
+
+
+def test_tail_after_held_letter_is_not_fixed(world):
+    """Хвост сам похож на слово, а начало его на экране."""
+    hold(world, "KeyA")
+    world.hit(*GHBDTN, "Space")
+    world.pump.drain()
+    assert world.replaces == 0
+
+
+@pytest.mark.parametrize("end", ["Space", "Enter", "click", "focus"])
+def test_next_word_after_held_letter_is_fixed(world, end):
+    hold(world, "KeyA")
+    world.hit("KeyB")
+    if end == "click":
+        world.pump.put(Click(world.now))
+    elif end == "focus":
+        world.pump.focus(APP)
+    else:
+        world.hit(end)
+    world.hit(*GHBDTN, "Space")
+    world.pump.drain()
+    assert world.erased == [6]
+
+
+def test_held_backspace_keeps_word(world):
+    """Backspace на экране повторяется."""
+    world.hit(*GHBDTN, "KeyA", "KeyA", "KeyA")
+    hold(world, "Backspace", repeats=2)
+    world.hit("Space")
+    world.pump.drain()
+    assert world.erased == [6]
+
+
+def test_held_space_keeps_next_word(world):
+    hold(world, "Space")
+    world.hit(*GHBDTN, "Space")
+    world.pump.drain()
+    assert world.erased == [6]
+
+
+def test_held_combo_keeps_next_word(world):
+    """Cmd+Z с удержанием — не набор текста."""
+    hold(world, "KeyZ", held=["MetaLeft"])
+    world.key("MetaLeft", Act.UP)
+    world.hit(*GHBDTN, "Space")
+    world.pump.drain()
+    assert world.erased == [6]
 
 
 def test_put_from_other_thread_keeps_order(world):
