@@ -64,6 +64,7 @@ class FakeTap:
         self.on = False
         self.works = True
         self.starts = 0
+        self.missed_press = True
 
     def listening(self):
         return self.on
@@ -677,6 +678,69 @@ def test_wake_restarts_tap(system, runtime, service):
     type_word(runtime, "Space")
     runtime.pump.drain()
     assert system.posted == []  # за время сна нажатия могли пройти мимо
+
+
+def test_first_word_after_wake_is_fixed(system, runtime, service):
+    """Пока перехват стоял, клавиш не нажимали: пропускать слово незачем."""
+    service.start()
+    type_word(runtime, "Space")
+    runtime.tap.missed_press = False
+    system.wake.callback()
+    type_word(runtime, *GHBDTN, "Space")
+    runtime.pump.drain()
+    assert text(system.posted) == "привет"
+
+
+def test_first_word_after_wake_is_skipped_if_key_was_missed(system, runtime, service):
+    service.start()
+    type_word(runtime, "Space")
+    system.wake.callback()
+    type_word(runtime, *GHBDTN, "Space")
+    runtime.pump.drain()
+    assert system.posted == []
+
+
+def test_word_started_before_sleep_is_forgotten(system, runtime, service):
+    service.start()
+    type_word(runtime, "Space", "KeyA")
+    runtime.tap.missed_press = False
+    system.wake.callback()
+    type_word(runtime, *GHBDTN, "Space")  # хвост слова, начатого до сна
+    runtime.pump.drain()
+    assert system.posted == []
+
+
+def test_word_after_wake_is_fixed_when_tap_starts_later(system, runtime, service):
+    service.start()
+    type_word(runtime, "Space")
+    runtime.tap.missed_press = runtime.tap.works = False
+    system.wake.callback()
+    runtime.tap.works = True
+    service.watch()
+    type_word(runtime, *GHBDTN, "Space")
+    runtime.pump.drain()
+    assert text(system.posted) == "привет"
+
+
+@pytest.mark.parametrize("event", ["launch", "dead tap", "permission", "permission after wake"])
+def test_other_starts_skip_word_as_before(system, runtime, service, event):
+    runtime.tap.missed_press = False
+    service.start()
+    if event != "launch":
+        type_word(runtime, "Space")
+    if event == "dead tap":
+        runtime.tap.on = False
+    elif event.startswith("permission"):
+        system.permissions = Permissions(True, False)
+        if event == "permission after wake":
+            system.wake.callback()
+        else:
+            service.watch()
+        system.permissions = Permissions(True, True)
+    service.watch()
+    type_word(runtime, *GHBDTN, "Space")
+    runtime.pump.drain()
+    assert system.posted == []
 
 
 def test_wake_error_does_not_leave_callback(system, service, monkeypatch, caplog):

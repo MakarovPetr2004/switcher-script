@@ -134,7 +134,10 @@ class Pump:
         if self._suspended:
             return
         if isinstance(item, TapLost):
+            cut = self._engine.mid_word()
             self._handle(self._focus)
+            if cut:  # начало слова осталось на экране: хвост за целое слово не принимать
+                self._engine.lose_position()
             return
         if isinstance(item, Press):
             self._sync_modifiers(item)

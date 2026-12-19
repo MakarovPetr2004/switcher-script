@@ -109,6 +109,10 @@ class Engine:
         self._reset_word()
         self._tracker.mark_unknown()
 
+    def mid_word(self) -> bool:
+        """Набирается ли сейчас слово: начало его уже на экране."""
+        return self._tracker.mid_word()
+
     def handle(self, ev: Key | Click | LayoutChanged | FocusChanged) -> None:
         if isinstance(ev, LayoutChanged):
             self._layout = ev.layout

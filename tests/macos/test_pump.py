@@ -585,6 +585,28 @@ def test_tap_lost_resets_word(world):
     assert world.replaces == 1
 
 
+@pytest.mark.parametrize("losses", [1, 2])
+def test_tail_of_word_cut_by_lost_tap_is_not_fixed(world, losses):
+    """Начало слова осталось на экране: хвост, похожий на слово, исправлять нельзя."""
+    world.press("KeyA")
+    for _ in range(losses):
+        world.pump.put(TapLost())
+    world.press(*GHBDTN, "Space")
+    world.pump.drain()
+    assert world.replaces == 0
+    world.press(*GHBDTN, "Space")
+    world.pump.drain()
+    assert world.replaces == 1
+
+
+def test_word_after_lost_tap_between_words_is_fixed(world):
+    world.press("KeyA", "Space")
+    world.pump.put(TapLost())
+    world.press(*GHBDTN, "Space")
+    world.pump.drain()
+    assert world.replaces == 1
+
+
 def test_put_from_other_thread_keeps_order(world):
     events = [Key("KeyA", Act.DOWN if i % 2 else Act.UP, float(i)) for i in range(1000)]
     thread = threading.Thread(target=lambda: [world.pump.put(event) for event in events])

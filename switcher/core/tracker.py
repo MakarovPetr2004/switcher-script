@@ -44,6 +44,10 @@ class WordTracker:
         self.reset()
         self._unknown = True
 
+    def mid_word(self) -> bool:
+        """Слева от курсора — начало слова, в том числе такое, которого трекер не знает."""
+        return bool(self.current) or self._unknown
+
     def mark_manual(self) -> None:
         """Слово под курсором человек перевёл сам: обратно его не автоисправлять."""
         if self.current:

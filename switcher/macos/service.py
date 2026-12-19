@@ -92,6 +92,7 @@ class Service(QObject):
         self._tap_failed = False
         self._retry_at = float("-inf")  # раньше перехват снова не пробовать
         self._retry_pause = 0.0
+        self._woke = False  # Mac проснулся, а перехват после этого ещё не запущен
         self._state: tuple[str, str] | None = None
         self.drain_timer = QTimer(self)
         self.drain_timer.setInterval(DRAIN_MS)
@@ -157,7 +158,7 @@ class Service(QObject):
         self._obstacle = self._find_obstacle(status)
         if self._obstacle:
             # без разрешения перехват не пробуем: сама попытка может показать системное окно
-            self._tap_failed = False
+            self._tap_failed = self._woke = False
             self._reset_retry()
             self._stop_tap()
         elif not self.listening:
@@ -188,9 +189,12 @@ class Service(QObject):
         self._tap_failed = False
         self._reset_retry()
         log.info("перехват запущен")
-        # начало слова могло пройти мимо; после разбора очереди, иначе её сброс снимет метку
+        woke, self._woke = self._woke, False
         self._runtime.pump.drain()
-        self._runtime.engine.lose_position()
+        # Начало слова могло пройти мимо; после разбора очереди, иначе её сброс снимет метку.
+        # После сна обычно никто ничего не нажимал, и пропускать слово незачем.
+        if not woke or self._runtime.tap.missed_press:
+            self._runtime.engine.lose_position()
 
     def _stop_tap(self) -> None:
         if not self.listening:
@@ -219,6 +223,7 @@ class Service(QObject):
         try:
             self._reset_retry()
             self._stop_tap()
+            self._woke = True
             self.watch()
         except Exception as exc:
             log_failure("ошибка после пробуждения", exc)

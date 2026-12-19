@@ -360,6 +360,140 @@ def test_start_after_loop_died(quartz, make, caplog):
     assert len(quartz.created) == 2
 
 
+# --- нажатия, пока перехват не работал
+
+
+class Keyboard:
+    """Часы и клавиатура системы: сколько секунд назад было последнее нажатие.
+
+    uptime во сне стоит, total идёт; по каким часам отвечает система, в документации нет.
+    """
+
+    def __init__(self, sleeps_count):
+        self.uptime, self.total = 100.0, 5000.0
+        self.sleeps_count = sleeps_count
+        self.pressed = None
+
+    def moment(self):
+        return self.uptime, self.total
+
+    def press(self):
+        self.pressed = self.moment()
+
+    def wait(self, seconds, asleep=False):
+        self.uptime += 0 if asleep else seconds
+        self.total += seconds
+
+    def since_press(self):
+        return (self.total - self.pressed[1] if self.sleeps_count
+                else self.uptime - self.pressed[0])
+
+
+@pytest.fixture(params=[False, True], ids=["без сна", "со сном"])
+def keyboard(request):
+    return Keyboard(request.param)
+
+
+@pytest.fixture
+def restarted(quartz, make, keyboard):
+    """Нажатие при перехвате, сон, between() — и перехват запущен снова."""
+    def run(between=lambda: None, repeat=False, source_pid=0):
+        item = make(lambda _: None, moment=keyboard.moment, since_press=keyboard.since_press)
+        item.start()
+        keyboard.press()
+        keyboard.wait(0.1)  # событие дошло до перехвата не сразу
+        quartz.send(raw(DOWN, 0x05, repeat=repeat, source_pid=source_pid))
+        keyboard.wait(30)
+        item.stop()
+        keyboard.wait(3600, asleep=True)
+        between()
+        keyboard.wait(1)
+        item.start()
+        return item
+
+    return run
+
+
+def test_sleep_without_presses_misses_nothing(restarted):
+    assert restarted().missed_press is False
+
+
+def test_press_without_tap_is_noticed(restarted, keyboard):
+    assert restarted(keyboard.press).missed_press is True
+
+
+def test_press_seen_before_sleep_only_by_system_is_noticed(quartz, restarted):
+    """Последним печатала другая программа: о нажатиях человека перехват не знает ничего."""
+    assert restarted(source_pid=500).missed_press is True
+
+
+def test_first_start_may_have_missed_press(make, keyboard):
+    item = make(lambda _: None, moment=keyboard.moment, since_press=keyboard.since_press)
+    item.start()
+    assert item.missed_press is True
+
+
+def test_press_right_after_start_does_not_hide_missed_one(quartz, make, keyboard):
+    item = make(lambda _: None, moment=keyboard.moment, since_press=keyboard.since_press)
+    item.start()
+    keyboard.press()
+    quartz.send(raw(DOWN, 0x05))
+    item.stop()
+    keyboard.wait(10)
+    keyboard.press()  # прошло мимо
+    enable = quartz.CGEventTapEnable
+
+    def press_at_once(port, on):
+        enable(port, on)
+        keyboard.wait(1)
+        keyboard.press()
+        quartz.send(raw(DOWN, 0x05))
+
+    quartz.CGEventTapEnable = press_at_once
+    item.start()
+    assert item.missed_press is True
+
+
+@pytest.mark.parametrize("answer", [None, float("nan"), -1.0])
+def test_unknown_last_press_is_treated_as_missed(quartz, make, keyboard, answer):
+    item = make(lambda _: None, moment=keyboard.moment, since_press=lambda: answer)
+    item.start()
+    quartz.send(raw(DOWN, 0x05))
+    item.stop()
+    item.start()
+    assert item.missed_press is True
+
+
+def test_last_press_error_is_logged_without_text(quartz, make, keyboard, caplog):
+    def fail():
+        raise OSError(SECRET)
+
+    item = make(lambda _: None, moment=keyboard.moment, since_press=fail)
+    item.start()
+    quartz.send(raw(DOWN, 0x05))
+    item.stop()
+    assert item.start() is True
+    assert item.missed_press is True
+    assert "OSError" in caplog.text and SECRET not in caplog.text
+
+
+def test_last_press_is_asked_from_keyboard(monkeypatch):
+    """Состояние HID: наши собственные нажатия уходят мимо клавиатуры и ответ не меняют."""
+    asked = []
+    monkeypatch.setattr(Quartz, "CGEventSourceSecondsSinceLastEventType",
+                        lambda *args: asked.append(args) or 1.5)
+    assert tap.seconds_since_press() == 1.5
+    assert asked == [(Quartz.kCGEventSourceStateHIDSystemState, Quartz.kCGEventKeyDown)]
+
+
+def test_moment_has_clock_that_runs_in_sleep():
+    import time
+
+    uptime, total = tap.moment()
+    assert uptime == pytest.approx(time.monotonic(), abs=1)
+    assert total == pytest.approx(time.clock_gettime(time.CLOCK_MONOTONIC), abs=1)
+
+
 def test_stop_from_callback_does_not_deadlock(quartz, make):
     item = make(lambda _: item.stop())
     item.start()
