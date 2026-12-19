@@ -317,15 +317,18 @@ def package(tmp_path):
         subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t",
                         *args], check=True, capture_output=True, env=env)
 
-    def make_app(version="1.2.3"):
-        contents = root / "dist/MSwitcher.app/Contents"
+    def make_app(version="1.2.3", folder="dist"):
+        contents = root / folder / "MSwitcher.app/Contents"
         (contents / "MacOS").mkdir(parents=True, exist_ok=True)
         (contents / "MacOS/MSwitcher").write_text("программа")
         (contents / "MacOS/MSwitcher").chmod(0o755)
         with (contents / "Info.plist").open("wb") as file:
             plistlib.dump({"CFBundleShortVersionString": version}, file)
 
-    def run(*args, signature=SIGNED, valid=True):
+    def run(*args, signature=SIGNED, valid=True, processor="arm64"):
+        lipo = bin_dir / "lipo"
+        lipo.write_text(f"#!/bin/bash\necho {processor}\n")
+        lipo.chmod(0o755)
         stub = bin_dir / "codesign"
         # как настоящий: сведения о подписи идут в stderr
         stub.write_text("#!/bin/bash\ncase \"$*\" in\n"
@@ -341,7 +344,7 @@ def package(tmp_path):
     make_app()
     run.root, run.git, run.make_app = root, git, make_app
     run.archives = lambda: sorted(path.name for path in (root / "dist").iterdir()
-                                  if path.name != "MSwitcher.app")
+                                  if path.name not in ("MSwitcher.app", "intel"))
     return run
 
 
@@ -355,8 +358,8 @@ def rejected(package, reason, **options):
 def test_package_makes_two_archives(package):
     result = package()
     assert result.returncode == 0, result.stderr
-    assert package.archives() == ["MSwitcher-1.2.3-src.zip", "MSwitcher-1.2.3.zip"]
-    with zipfile.ZipFile(package.root / "dist/MSwitcher-1.2.3.zip") as archive:
+    assert package.archives() == ["MSwitcher-1.2.3-apple-silicon.zip", "MSwitcher-1.2.3-src.zip"]
+    with zipfile.ZipFile(package.root / "dist/MSwitcher-1.2.3-apple-silicon.zip") as archive:
         program = archive.getinfo("MSwitcher.app/Contents/MacOS/MSwitcher")
         assert program.external_attr >> 16 & 0o111  # право на запуск уцелело
     with zipfile.ZipFile(package.root / "dist/MSwitcher-1.2.3-src.zip") as archive:
@@ -371,7 +374,34 @@ def test_package_reads_real_version(package):
     package.git("commit", "-q", "--allow-empty", "-am", "версия")
     package.make_app(__version__)
     assert package().returncode == 0
-    assert f"MSwitcher-{__version__}.zip" in package.archives()
+    assert f"MSwitcher-{__version__}-apple-silicon.zip" in package.archives()
+
+
+def test_package_makes_intel_archive(package):
+    package.make_app(folder="dist/intel")
+    shutil.rmtree(package.root / "dist/MSwitcher.app")  # берёт именно сборку для Intel
+    result = package("--intel", processor="x86_64")
+    assert result.returncode == 0, result.stderr
+    assert package.archives() == ["MSwitcher-1.2.3-intel.zip", "MSwitcher-1.2.3-src.zip"]
+    with zipfile.ZipFile(package.root / "dist/MSwitcher-1.2.3-intel.zip") as archive:
+        assert "MSwitcher.app/Contents/MacOS/MSwitcher" in archive.namelist()
+
+
+@pytest.mark.parametrize("args, processor", [((), "x86_64"), (("--intel",), "arm64")])
+def test_package_rejects_app_for_other_processor(package, args, processor):
+    """Имя архива обещает процессор: с чужой сборкой программа у человека не запустится."""
+    package.make_app(folder="dist/intel")
+    result = package(*args, processor=processor)
+    assert result.returncode != 0 and "процессор" in result.stderr
+    assert package.archives() == []
+
+
+def test_package_keeps_archive_for_other_processor(package):
+    package.make_app(folder="dist/intel")
+    assert package().returncode == 0
+    assert package("--intel", processor="x86_64").returncode == 0
+    assert package.archives() == ["MSwitcher-1.2.3-apple-silicon.zip", "MSwitcher-1.2.3-intel.zip",
+                                  "MSwitcher-1.2.3-src.zip"]
 
 
 @pytest.mark.parametrize("staged", [False, True])
@@ -450,6 +480,15 @@ def test_readme_names_permissions_and_rivals():
     text = (INSTALL / "README.md").read_text()
     for name in ("Универсальный доступ", "Мониторинг ввода", "Caramba", "Punto Switcher"):
         assert name in text
+
+
+def test_readme_tells_which_archive():
+    text = (INSTALL / "README.md").read_text()
+    before_install = text.split("## Установка")[0]
+    for name in ("-apple-silicon", "-intel", "Об этом Mac"):
+        assert name in before_install
+    assert "build.sh --intel" in text and "intel-env.sh" in text
+    assert "с процессором Intel программа не запустится" not in text
 
 
 def test_readme_agrees_with_build():
