@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from switcher.core.detector import TypedKey, as_typed_core, decide, other
 from switcher.core.dictionary import Dictionary
 from switcher.core.events import Act, Click, FocusChanged, Key, LayoutChanged
+from switcher.core.guard import log_failure
 from switcher.core.keymap import PC_TABLE, PRINTABLE_CODES, KeyTable, Stroke
 from switcher.core.ports import Emitter, Layouts, Selection
 from switcher.core.rules import AppRules, Mode
@@ -254,9 +255,11 @@ class Engine:
 
     def _convert_last_word(self) -> None:
         """Переписать слово под курсором: однородное — целиком в другую раскладку,
-        смешанное — хвост (с первой клавиши в другой раскладке) в раскладку первой клавиши."""
+        смешанное — хвост (с первой клавиши в другой раскладке) в раскладку первой клавиши.
+        Слово из исключений человек перевёл сам — значит, исправлять его снова можно."""
         completed = not self._tracker.current
         word = self._tracker.word()
+        as_typed = as_typed_core(word, self._table)  # до relayout: он меняет слово на месте
         first = word[0].layout
         start = next((i for i, k in enumerate(word) if k.layout != first), None)
         if start is None:
@@ -271,3 +274,7 @@ class Engine:
             self._emitter.replace(len(word) - start, strokes)
         self._tracker.relayout([k.layout for k in word[:start]] + [target] * (len(word) - start))
         self._tracker.mark_manual()
+        try:
+            self._exceptions.remove(as_typed)
+        except (OSError, ValueError) as exc:  # слово на экране уже переведено
+            log_failure("слово не убрано из исключений", exc)

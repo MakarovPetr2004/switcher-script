@@ -639,6 +639,91 @@ def test_undo_forgotten_even_if_learning_fails(tmp_path):
     assert h.port.calls[calls:] == expected
 
 
+# --- двойной тап по слову из исключений ---
+
+
+@pytest.mark.parametrize("space", [[], ["Space"]])
+def test_double_tap_returns_word_from_exceptions(tmp_path, space):
+    h = Harness(tmp_path)
+    h.exceptions.add("ghbdtn")
+    h.exceptions.add("vbh")
+    h.type(GHBDTN + space)
+    assert h.port.calls == []
+    h.double_tap()
+    before, after = (LEFT, RIGHT) if space else ((), ())
+    assert h.port.calls[-2:] == [("set", "ru"), ("replace", before, 6, strokes(GHBDTN) + after)]
+    assert h.exceptions.words() == ["vbh"]
+    h.type(["Space"])
+    h.layout_changed("us")
+    del h.port.calls[:]
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == AUTOFIX  # снова исправляется само
+
+
+def test_double_tap_exception_key_is_word_before_conversion(tmp_path):
+    """Ключ — без регистра и краевых знаков, по таблице системы, как при добавлении."""
+    h = Harness(tmp_path, layout="ru", dicts=YOLKA_DICTS, table=APPLE)
+    h.exceptions.add("ёлка")
+    h.exceptions.add("krf")
+    h.type(YOLKA[:1], shift=True)
+    h.type(YOLKA[1:])
+    h.type(["Digit1"], shift=True)
+    h.double_tap()
+    assert h.exceptions.words() == ["krf"]
+
+
+def test_undo_then_double_tap_takes_word_back_from_exceptions(tmp_path):
+    h = Harness(tmp_path)
+    h.type(GHBDTN + ["Space"])
+    h.double_tap()  # откат по-прежнему добавляет
+    assert h.exceptions.words() == ["ghbdtn"]
+    h.double_tap()  # человек передумал
+    assert h.exceptions.words() == []
+
+
+def test_denied_double_tap_keeps_exception(tmp_path):
+    h, gate = gated(tmp_path, allowed=False)
+    h.exceptions.add("ghbdtn")
+    h.type(GHBDTN)
+    h.double_tap()
+    assert h.exceptions.words() == ["ghbdtn"]
+
+
+def test_failed_conversion_keeps_exception(tmp_path):
+    h = Harness(tmp_path, app="org.kde.konsole")
+    h.exceptions.add("ghbdtn")
+    h.type(GHBDTN)
+    h.port.fail_set_no = 3
+    with pytest.raises(RuntimeError):
+        h.double_tap()
+    assert h.exceptions.words() == ["ghbdtn"]
+
+
+def test_selection_does_not_touch_exceptions(tmp_path):
+    h = Harness(tmp_path, selection="ru")
+    h.exceptions.add("ghbdtn")
+    h.double_tap()
+    assert h.port.selection_calls == 1
+    assert h.exceptions.words() == ["ghbdtn"]
+
+
+@pytest.mark.parametrize("error", [
+    PermissionError("ghbdtn"), UnicodeDecodeError("utf-8", b"ghbdtn", 0, 1, "ghbdtn")])
+def test_exceptions_file_error_does_not_stop_conversion(tmp_path, caplog, error):
+    def fail(word):
+        raise error
+
+    h = Harness(tmp_path)
+    h.exceptions.add("ghbdtn")
+    h.exceptions.remove = fail
+    h.type(GHBDTN)
+    h.double_tap()
+    assert h.port.calls[-1] == ("replace", (), 6, strokes(GHBDTN))
+    assert type(error).__name__ in caplog.text and "ghbdtn" not in caplog.text
+    h.double_tap()  # слово в трекере уже переведено: возвращается обратно
+    assert h.port.calls[-2] == ("set", "us")
+
+
 # --- разрешение на правку ---
 
 
