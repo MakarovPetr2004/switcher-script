@@ -38,6 +38,8 @@ LOCK_NAME = "mswitcher.lock"
 DRAIN_MS = 250  # защищённый ввод событий не присылает: вход в него замечает таймер
 WATCH_MS = 3000  # разрешения и перехват, который закончился сам
 
+_START_FAILED = "ошибка запуска, подробности в журнале"
+
 _LAYOUT_NAMES = {"us": "английская (ABC или США)", "ru": "русская"}
 
 
@@ -159,11 +161,16 @@ class Service(QObject):
     def stop(self) -> None:
         self.drain_timer.stop()
         self.watch_timer.stop()
-        self._runtime.tap.stop()
-        self._runtime.focus.stop()
-        if self._subscription is not None:
-            self._subscription.stop()
-            self._subscription = None
+        for stop in (self._runtime.tap.stop, self._runtime.focus.stop, self._unsubscribe):
+            try:
+                stop()
+            except Exception as exc:  # остальное остановить всё равно
+                log_failure("ошибка остановки", exc)
+
+    def _unsubscribe(self) -> None:
+        subscription, self._subscription = self._subscription, None
+        if subscription is not None:
+            subscription.stop()
 
     def watch(self) -> None:
         """Привести перехват в соответствие с разрешениями; закончился сам — поднять снова."""
@@ -270,6 +277,7 @@ def lock_instance(home: Path) -> QLockFile | None:
     lock = QLockFile(str(folder / LOCK_NAME))
     lock.setStaleLockTime(0)  # брошенную блокировку узнаём по мёртвому PID, не по возрасту
     if lock.tryLock(0):
+        (folder / LOCK_NAME).chmod(0o600)  # Qt создаёт файл доступным на чтение всем
         return lock
     if lock.error() == QLockFile.LockError.LockFailedError:
         return None
@@ -285,7 +293,18 @@ def create_service(home: Path) -> tuple[Service | None, str]:
         return None, exc.reason
     except Exception as exc:
         log_failure("не запущено", exc)
-        return None, "ошибка запуска, подробности в журнале"
+        return None, _START_FAILED
+
+
+def start_service(service: Service) -> str:
+    """Запустить службу; причина неудачи для значка или ""."""
+    try:
+        service.start()
+    except Exception as exc:
+        log_failure("не запущено", exc)
+        service.stop()
+        return _START_FAILED
+    return ""
 
 
 def _start_log(home: Path) -> None:
@@ -311,18 +330,18 @@ def main() -> int:
     log.info("запуск, версия %s", __version__)
     service = None
     try:
-        app = QApplication(sys.argv)
+        app = QApplication(sys.argv[:1])  # ключи Qt вроде -platformpluginpath не принимаем
         app.setApplicationName(APP_NAME)
         app.setQuitOnLastWindowClosed(False)
         icon = StatusIcon()
         icon.show()
         service, problem = create_service(home)
-        if service is None:
-            icon.show_state("", problem)
-        else:
+        if service is not None:
             service.changed.connect(icon.show_state)
             app.aboutToQuit.connect(service.stop)  # и при выходе из системы
-            service.start()
+            problem = start_service(service)
+        if problem:
+            icon.show_state("", problem)
         return app.exec()
     finally:
         if service is not None:

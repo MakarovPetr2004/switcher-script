@@ -6,12 +6,15 @@ import re
 import runpy
 import shutil
 import subprocess
+import sys
+import types
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL = ROOT / "install" / "macos"
+SECRET = "тайна"
 
 
 @pytest.mark.parametrize("name", ["build.sh", "make-cert.sh"])
@@ -28,12 +31,68 @@ def test_variables_are_separated_from_russian_text(name):
     assert re.findall(r"\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]", text) == []
 
 
-def test_entry_calls_main(monkeypatch):
-    from switcher.macos import app
-    monkeypatch.setattr(app, "main", lambda: 7)
-    with pytest.raises(SystemExit) as info:
-        runpy.run_path(str(INSTALL / "mswitcher_main.py"), run_name="__main__")
-    assert info.value.code == 7
+# --- точка входа
+
+
+@pytest.fixture
+def entry(tmp_path, monkeypatch, restore_logging, capfd):
+    """Запускает mswitcher_main.py с подставным модулем приложения."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    def run(**attributes):
+        module = types.ModuleType("switcher.macos.app")
+        vars(module).update(attributes)
+        monkeypatch.setitem(sys.modules, "switcher.macos.app", module)
+        monkeypatch.setattr("switcher.macos.app", module, raising=False)
+        with pytest.raises(SystemExit) as info:
+            runpy.run_path(str(INSTALL / "mswitcher_main.py"), run_name="__main__")
+        journal = tmp_path / "Library/Logs/MSwitcher/mswitcher.log"
+        text = journal.read_text() if journal.exists() else ""
+        return info.value.code, text, "".join(capfd.readouterr())
+
+    return run
+
+
+def broken(*args):
+    raise RuntimeError(SECRET)
+
+
+def test_entry_returns_code_of_main(entry):
+    assert entry(main=lambda: 7) == (7, "", "")
+
+
+def test_entry_keeps_system_exit(entry):
+    assert entry(main=lambda: sys.exit(3))[0] == 3
+
+
+@pytest.mark.parametrize("attributes", [{"main": broken}, {"__getattr__": broken}],
+                         ids=["main", "import"])
+def test_entry_hides_message(entry, attributes):
+    """Вышедшее исключение загрузчик PyInstaller записал бы в системный журнал с сообщением."""
+    code, journal, output = entry(**attributes)
+    assert code == 1
+    assert "RuntimeError" in journal and "in broken" in journal
+    assert SECRET not in journal + output
+
+
+def test_entry_survives_broken_log(entry, tmp_path):
+    (tmp_path / "Library").touch()  # каталог журнала не создать
+    code, journal, output = entry(main=broken)
+    assert (code, journal) == (1, "")
+    assert SECRET not in output
+
+
+def test_entry_drops_qt_variables(entry, monkeypatch):
+    """Проверка подписи библиотек отключена: чужой плагин загрузился бы под нашими правами."""
+    dropped = ("QT_QPA_PLATFORM_PLUGIN_PATH", "QT_QPA_GENERIC_PLUGINS", "QT_QPA_PLATFORMTHEME",
+               "QT_LOGGING_CONF", "QT_LOGGING_RULES", "QML_IMPORT_PATH")
+    kept = ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "QT_QPA_PLATFORM")  # первые две ставит PyInstaller
+    for name in dropped + kept:
+        monkeypatch.setenv(name, "offscreen")
+    seen = {}
+    entry(main=lambda: seen.update(os.environ) or 0)
+    assert not set(dropped) & set(seen)
+    assert set(kept) <= set(seen)
 
 
 def test_entitlements_have_single_key():
@@ -120,8 +179,15 @@ def test_build_rejects_unknown_argument(build):
 def test_make_cert_keeps_secrets_out_of_arguments():
     text = (INSTALL / "make-cert.sh").read_text()
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-    assert "read -r -s" in code
+    assert code.count("read -r -s") == code.count("IFS= read -r -s") == 2  # пробелы по краям
     assert "umask 077" in code and "trap " in code
     assert " -P " not in code and " -k \"$password" not in code and "pass:" not in code
     assert "-nodes" not in code
     assert "find-identity -v" not in code
+
+
+def test_default_copy_is_not_in_icloud_folder():
+    """«Документы» и «Рабочий стол» iCloud Drive может синхронизировать."""
+    text = (INSTALL / "make-cert.sh").read_text()
+    assert 'default_copy="$HOME/MSwitcher-Signing.p12"' in text
+    assert "iCloud" in text

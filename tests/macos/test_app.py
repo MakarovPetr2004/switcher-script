@@ -417,6 +417,7 @@ def test_single_instance(tmp_path):
     first = app.lock_instance(tmp_path)
     data = tmp_path / "Library/Application Support/MSwitcher"
     assert stat.S_IMODE(data.stat().st_mode) == 0o700
+    assert stat.S_IMODE((data / app.LOCK_NAME).stat().st_mode) == 0o600
     assert app.lock_instance(tmp_path) is None
     first.unlock()
     second = app.lock_instance(tmp_path)
@@ -447,3 +448,87 @@ def test_missing_dictionary_becomes_reason(system, tmp_path, monkeypatch, caplog
     service, problem = app.create_service(tmp_path)
     assert service is None and "словар" in problem
     assert "словар" in caplog.text and SECRET not in caplog.text
+
+
+# --- main: система, QApplication и домашний каталог подставные
+
+
+class FakeApplication:
+    """Вместо QApplication: цикл событий не крутится, exec сразу возвращается."""
+
+    quit = staticmethod(lambda: None)
+
+    def __init__(self, argv):
+        self.argv = argv
+        self.aboutToQuit = SimpleNamespace(connect=lambda slot: None)
+        FakeApplication.last = self
+
+    def setApplicationName(self, name):
+        pass
+
+    def setQuitOnLastWindowClosed(self, quit_on_close):
+        pass
+
+    def exec(self):
+        self.tooltip = FakeApplication.icon.toolTip()
+        return 0
+
+
+@pytest.fixture
+def run_main(qapp, system, tmp_path, monkeypatch, restore_logging, capfd):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(app, "QApplication", FakeApplication)
+
+    class Icon(app.StatusIcon):
+        def __init__(self):
+            super().__init__()
+            FakeApplication.icon = self
+
+    monkeypatch.setattr(app, "StatusIcon", Icon)
+
+    def run():
+        code = app.main()
+        journal = (tmp_path / "Library/Logs/MSwitcher/mswitcher.log").read_text()
+        assert SECRET not in journal + "".join(capfd.readouterr())
+        return code, FakeApplication.last, journal
+
+    return run
+
+
+def test_main_works_and_stops(system, run_main):
+    code, application, journal = run_main()
+    assert (code, application.tooltip) == (0, "MSwitcher: работает")
+    assert "запуск" in journal and "остановлен" in journal
+    assert not system.tis.subscribed
+
+
+def test_main_ignores_qt_arguments(run_main, monkeypatch):
+    """-platformpluginpath загрузил бы чужой код так же, как переменная окружения."""
+    monkeypatch.setattr("sys.argv", ["MSwitcher", "-platformpluginpath", "/чужое"])
+    assert run_main()[1].argv == ["MSwitcher"]
+
+
+@pytest.mark.parametrize("step", ["observe", "focus", "watch"])
+def test_main_shows_failed_start(system, run_main, monkeypatch, step):
+    def fail(*args):
+        raise RuntimeError(SECRET)
+
+    owner, name = {"observe": (system.tis, "observe"), "focus": (FakeFocus, "start"),
+                   "watch": (permissions, "check")}[step]
+    monkeypatch.setattr(owner, name, fail)
+    code, application, journal = run_main()
+    assert code == 0
+    assert application.tooltip == "MSwitcher: ошибка запуска, подробности в журнале"
+    assert "RuntimeError" in journal and "in fail" in journal
+    assert not system.tis.subscribed
+
+
+def test_stop_goes_on_after_error(system, runtime, service, monkeypatch, caplog):
+    def fail():
+        raise RuntimeError(SECRET)
+
+    service.start()
+    monkeypatch.setattr(runtime.tap, "stop", fail)
+    service.stop()
+    assert not runtime.focus.on and not system.tis.subscribed
+    assert "RuntimeError" in caplog.text and SECRET not in caplog.text

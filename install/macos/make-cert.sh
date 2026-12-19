@@ -36,7 +36,9 @@ fi
 
 # --- Куда положить копию
 
-default_copy="$HOME/Documents/MSwitcher-Signing.p12"
+default_copy="$HOME/MSwitcher-Signing.p12"
+echo "«Документы» и «Рабочий стол» могут синхронизироваться с iCloud: ключ подписи туда лучше"
+echo "не класть. Домашняя папка с iCloud не синхронизируется."
 echo "Куда сохранить резервную копию сертификата? Enter — $default_copy"
 read -r -p "Файл: " copy
 copy="${copy:-$default_copy}"
@@ -58,9 +60,9 @@ fi
 
 echo "Придумайте пароль для копии: не короче 12 знаков, латинские буквы, цифры и знаки."
 echo "Это не пароль от Mac. Запишите его: без него копия бесполезна."
-read -r -s -p "Пароль: " password
+IFS= read -r -s -p "Пароль: " password
 echo
-read -r -s -p "Ещё раз: " again
+IFS= read -r -s -p "Ещё раз: " again
 echo
 [[ "$password" == "$again" ]] || fail "пароли не совпали"
 [[ ${#password} -ge 12 ]] || fail "пароль короче 12 знаков"

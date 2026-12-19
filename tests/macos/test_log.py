@@ -11,21 +11,7 @@ from switcher.macos import log as mac_log
 SECRET = "секрет"
 
 
-@pytest.fixture(autouse=True)
-def restore_logging():
-    """setup и install_hooks меняют весь процесс: вернуть как было."""
-    loggers = (logging.getLogger(), logging.getLogger("switcher"))
-    before = [(logger, list(logger.handlers), logger.level, logger.propagate)
-              for logger in loggers]
-    hooks = sys.excepthook, threading.excepthook, sys.unraisablehook
-    yield
-    for logger, handlers, level, propagate in before:
-        for handler in set(logger.handlers) - set(handlers):
-            logger.removeHandler(handler)
-            handler.close()
-        logger.setLevel(level)
-        logger.propagate = propagate
-    sys.excepthook, threading.excepthook, sys.unraisablehook = hooks
+pytestmark = pytest.mark.usefixtures("restore_logging")
 
 
 @pytest.fixture
