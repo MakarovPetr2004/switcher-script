@@ -1,0 +1,161 @@
+"""Разбор очереди перехвата: события по порядку кормят движок в главном потоке.
+
+Главное правило: лучше пропустить исправление, чем испортить текст. Правка начинается, только
+если после пробела или тапа больше ничего не произошло; нажатие, пришедшее во время правки,
+лишает движок места курсора.
+"""
+
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
+
+from switcher.core.engine import Engine
+from switcher.core.events import Act, Click, FocusChanged, Key, LayoutChanged
+from switcher.core.guard import guarded, log_failure
+from switcher.core.ports import Layouts
+from switcher.macos.tap import MODIFIERS, TapLost
+
+MAX_AGE = 0.3  # секунды: правку по более старому событию не начинаем
+
+Item = Key | Click | LayoutChanged | FocusChanged | TapLost
+
+
+def _is_press(item: Item) -> bool:
+    """Нажатие, которое может изменить текст или место курсора."""
+    if isinstance(item, Key):
+        return item.act is not Act.UP and item.code not in MODIFIERS
+    return isinstance(item, Click)
+
+
+def _blocks_edit(item: Item) -> bool:
+    """Ждёт в очереди — правку не начинать. Кроме нажатий это смена окна и раскладки и сбой
+    перехвата: печать попала бы не туда или не в той раскладке."""
+    return _is_press(item) or not isinstance(item, Key)
+
+
+class Pump:
+    """put — из любого потока, остальное — только из главного."""
+
+    def __init__(self, engine: Engine, layouts: Layouts, secure_input: Callable[[], bool],
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._engine = engine
+        self._layouts = layouts
+        self._secure_input = secure_input
+        self._clock = clock
+        self._handle = guarded(lambda event: self._engine.handle(event))
+
+        self._lock = threading.Lock()  # очередь и счётчик меняются вместе
+        self._queue: deque[Item] = deque()
+        self._blocking = 0  # сколько событий в очереди не дают начать правку
+
+        self._draining = False
+        self._current: Item | None = None  # событие, которое разбирается
+        self._edited_until = float("-inf")
+        self._focus = FocusChanged("")
+        # до первой проверки раскладка неизвестна: программа могла стартовать на третьей
+        self._suspended = True
+        # в очереди прошла смена на третью раскладку, обратной ещё не было
+        self._third_layout = False
+        self._check_failed = False
+
+    def put(self, event: Item) -> None:
+        blocks = _blocks_edit(event)
+        with self._lock:
+            self._queue.append(event)
+            self._blocking += blocks
+
+    def focus(self, event: FocusChanged) -> None:
+        """Сменилось активное окно: встаёт в очередь за уже пришедшими нажатиями."""
+        self.put(event)
+
+    def edited(self, start: float, end: float) -> None:
+        """Отправитель печатал с start до end (часы Pump). Может прийти несколько раз за событие.
+
+        Помним только конец: may_edit пустил правку при пустой очереди, значит любое нажатие
+        не позже конца, разобранное потом, движок до правки не видел. Так отрезки одной правки
+        сливаются в одно окно, а нажатие, чуть опоздавшее в очередь, тоже не теряется.
+        """
+        self._edited_until = max(self._edited_until, end)
+
+    def may_edit(self) -> bool:
+        """Можно ли начать правку по событию, которое сейчас разбирается."""
+        current = self._current
+        if not isinstance(current, Key):
+            return False
+        if current.t <= self._edited_until or self._clock() - current.t > MAX_AGE:
+            return False
+        if not self._usable_layout():
+            return False
+        with self._lock:  # последним: нажатие могло прийти и во время проверок выше
+            return self._blocking == 0
+
+    def drain(self) -> None:
+        """Разобрать накопленное. Звать и по таймеру: в защищённом поле событий может не быть,
+        а вход в него и выход надо заметить."""
+        if self._draining:  # печать прокрутила цикл Qt: очередь доберёт внешний вызов
+            return
+        self._draining = True
+        try:
+            while True:
+                item = self._take()
+                self._update_suspension(item)
+                if item is None:
+                    return
+                self._current = item
+                self._dispatch(item)
+        finally:
+            self._current = None
+            self._draining = False
+
+    def _take(self) -> Item | None:
+        with self._lock:
+            if not self._queue:
+                return None
+            item = self._queue.popleft()
+            self._blocking -= _blocks_edit(item)
+            return item
+
+    def _dispatch(self, item: Item) -> None:
+        if isinstance(item, FocusChanged):
+            self._focus = item
+        if self._suspended:
+            return
+        if isinstance(item, TapLost):
+            self._handle(self._focus)
+            return
+        # до разбора: правка, которую начнёт само это нажатие, места курсора не лишает
+        during_edit = _is_press(item) and item.t <= self._edited_until
+        self._handle(item)
+        if during_edit:
+            self._engine.lose_position()
+
+    # --- приостановка: защищённый ввод или третья раскладка
+
+    def _usable_layout(self) -> str:
+        """Раскладка, в которой движку можно работать; "" — нельзя или узнать не удалось."""
+        try:
+            layout = "" if self._secure_input() else self._layouts.current()
+        except Exception as exc:
+            if not self._check_failed:  # таймер спрашивает постоянно: одна запись на сбой
+                log_failure("не удалось проверить защищённый ввод и раскладку", exc)
+            self._check_failed = True
+            return ""
+        self._check_failed = False
+        return layout
+
+    def _update_suspension(self, item: Item | None) -> None:
+        """Заметить вход и выход перед разбором item (None — очередь пуста)."""
+        if isinstance(item, LayoutChanged):
+            self._third_layout = not item.layout
+        elif item is None:
+            self._third_layout = False  # очередь догнала систему: верим текущей раскладке
+        layout = "" if self._third_layout else self._usable_layout()
+        suspended = not layout
+        if suspended == self._suspended:
+            return
+        self._suspended = suspended
+        # повтор окна сбрасывает слово, тапы и зажатые клавиши: отпускания могли пройти мимо
+        self._handle(self._focus)
+        if not suspended:
+            self._handle(LayoutChanged(layout))
