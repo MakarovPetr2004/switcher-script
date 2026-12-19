@@ -109,6 +109,14 @@ def test_spec():
     assert "__version__" in text
 
 
+def test_spec_includes_icon_where_code_looks_for_it():
+    from switcher.ui.app_icon import ICON_PATH
+    relative = ICON_PATH.relative_to(ROOT)
+    assert relative.is_relative_to("switcher/ui") and ICON_PATH.is_file()
+    text = (INSTALL / "MSwitcher.spec").read_text()
+    assert f'(str(ROOT / "{relative}"), "{relative.parent}")' in text
+
+
 def test_results_are_ignored_by_git():
     lines = (ROOT / ".gitignore").read_text().splitlines()
     assert {"build/", "dist/", "*.p12"} <= set(lines)

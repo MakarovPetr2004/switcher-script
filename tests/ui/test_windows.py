@@ -524,6 +524,30 @@ def test_tray_click_opens_settings(qapp, tmp_path):
         settings.close()
 
 
+def test_tray_click_can_only_open_menu(qapp, tmp_path):
+    control, opened = FakeControl(), []
+    settings = SettingsWindow(control, FakeAutostart(), open_exceptions=lambda: None)
+    tray = Tray(control, settings, settings, FakeAutostart(), click_opens_settings=False,
+                open_settings=lambda: opened.append(True))
+    tray.activated.emit(tray.ActivationReason.Trigger)
+    assert opened == [] and not settings.isVisible()
+    tray.contextMenu().actions()[0].trigger()  # «Настройки» открывает то, что решит платформа
+    assert opened == [True] and not settings.isVisible()
+
+
+def test_long_reason_is_wrapped(qapp):
+    reason = "Нужны разрешения «Универсальный доступ» и «Мониторинг ввода». " * 4
+    control = FakeControl(State(False, False, False, "", reason))
+    window = SettingsWindow(control, FakeAutostart(), open_exceptions=lambda: None)
+    window.show()
+    try:
+        label = window.down_label
+        assert label.wordWrap() and window.width() == 720
+        assert label.height() >= label.heightForWidth(label.width())
+    finally:
+        window.close()
+
+
 # --- приложение ---
 
 def test_second_instance_exits_without_tray(qapp, tmp_path, monkeypatch):

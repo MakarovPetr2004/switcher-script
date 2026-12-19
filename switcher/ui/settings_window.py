@@ -37,6 +37,7 @@ class SettingsWindow(QWidget):
         self.down_label = QLabel(SERVICE_DOWN)
         self.down_label.setObjectName("danger")
         self.down_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.down_label.setWordWrap(True)
         self.down_label.setContentsMargins(0, 18, 0, 0)
         self.down_label.setStyleSheet("font-size: 12pt;")
         self.down_label.hide()

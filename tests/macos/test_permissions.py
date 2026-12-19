@@ -44,6 +44,14 @@ def test_request_input_monitoring(system):
     assert system == ["input_monitoring"]
 
 
+def test_request_by_kind(system):
+    permissions.request("accessibility")
+    assert system == [("accessibility", {"AXTrustedCheckOptionPrompt": True})]
+    system.clear()
+    permissions.request("input_monitoring")
+    assert system == ["input_monitoring"]
+
+
 @pytest.mark.parametrize(("kind", "section"), [
     ("accessibility", "Privacy_Accessibility"), ("input_monitoring", "Privacy_ListenEvent"),
 ])

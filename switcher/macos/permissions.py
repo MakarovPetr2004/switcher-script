@@ -47,6 +47,14 @@ def request_input_monitoring() -> None:
     CGRequestListenEventAccess()
 
 
+def request(kind: Kind) -> None:
+    """Показать системное окно с просьбой об одном разрешении."""
+    if kind == "accessibility":
+        request_accessibility()
+    else:
+        request_input_monitoring()
+
+
 def _open_url(url: str) -> None:
     NSWorkspace.sharedWorkspace().openURL_(NSURL.URLWithString_(url))
 

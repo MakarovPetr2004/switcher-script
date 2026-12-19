@@ -12,6 +12,8 @@ from switcher import __version__  # noqa: E402
 analysis = Analysis(
     [str(ROOT / "install/macos/mswitcher_main.py")],
     pathex=[str(ROOT)],
+    # туда же, где файл ищет switcher/ui/app_icon.py: рядом с модулем
+    datas=[(str(ROOT / "switcher/ui/assets/mswitcher.svg"), "switcher/ui/assets")],
     excludes=["tkinter", "switcher.linux", "switcher.ui.linux"],
 )
 exe = EXE(

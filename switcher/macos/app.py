@@ -6,42 +6,40 @@
 import logging
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 
 from PyQt6.QtCore import QLockFile, QObject, Qt, QTimer, pyqtSignal, pyqtSlot
-from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PyQt6.QtWidgets import QApplication
 
-from switcher import APP_NAME, __version__
+from switcher import __version__
 from switcher.core.engine import Engine
 from switcher.core.events import FocusChanged
 from switcher.core.guard import log_failure
 from switcher.core.rules import AppRules
 from switcher.core.store import ExceptionStore, StateStore, _private_dir
-from switcher.macos import permissions, tis
+from switcher.macos import bundle, tis
+from switcher.macos.control import BrokenControl, EngineControl
 from switcher.macos.dictionary import load_dictionaries
 from switcher.macos.emitter import MacEmitter
 from switcher.macos.focus import FocusWatcher
+from switcher.macos.interface import Interface
 from switcher.macos.layouts import MacLayouts
 from switcher.macos.log import install_hooks
 from switcher.macos.log import setup as setup_log
 from switcher.macos.paths import paths
-from switcher.macos.permissions import Permissions
 from switcher.macos.pump import Pump
 from switcher.macos.rules import MACOS_RULES
 from switcher.macos.selection import AxFocus, MacSelection, Pasteboard
-from switcher.macos.tap import EventTap, TapLost
-from switcher.ui.icon import render_icon
+from switcher.macos.service import Delayed, Runtime, Service
+from switcher.macos.tap import EventTap
+from switcher.ui.app import setup_app
 
 log = logging.getLogger("switcher")
 
 LOCK_NAME = "mswitcher.lock"
-DRAIN_MS = 250  # защищённый ввод событий не присылает: вход в него замечает таймер
-WATCH_MS = 3000  # разрешения и перехват, который закончился сам
+GIVE_WAY_MS = 2000
 
-_START_FAILED = "ошибка запуска, подробности в журнале"
-
-_LAYOUT_NAMES = {"us": "английская (ABC или США)", "ru": "русская"}
+_START_FAILED = "Ошибка запуска, подробности в журнале"
 
 
 class NotReady(Exception):
@@ -67,15 +65,6 @@ class _Wake(QObject):
         self._drain()
 
 
-@dataclass(frozen=True)
-class Runtime:
-    engine: Engine
-    pump: Pump
-    tap: EventTap
-    layouts: MacLayouts
-    focus: FocusWatcher
-
-
 def _later(seconds: float, callback: Callable[[], None]) -> None:
     """Вызвать callback один раз в цикле главного потока."""
     QTimer.singleShot(round(seconds * 1000), callback)
@@ -84,26 +73,24 @@ def _later(seconds: float, callback: Callable[[], None]) -> None:
 def build_engine(home: Path) -> Runtime:
     """Собрать части, ничего не запуская: ни перехвата, ни подписок, ни запросов разрешений.
 
-    Нет словаря или раскладки — NotReady. Звать из главного потока.
+    Нет словаря — NotReady. Раскладки может не быть: когда её добавят, служба это заметит.
+    Звать из главного потока.
     """
     layouts = MacLayouts(tis)
-    missing = layouts.missing()
-    if missing:
-        names = ", ".join(_LAYOUT_NAMES[code] for code in missing)
-        raise NotReady(f"в системе не включена раскладка: {names}")
     try:
         dicts = load_dictionaries()
     except LookupError:
-        raise NotReady("в системе нет русского или английского словаря") from None
+        raise NotReady("В системе нет русского или английского словаря") from None
 
     apps, exceptions, state = paths(home)
+    delayed = Delayed(_later)
     # движок и очередь нужны друг другу: pump появится раньше первого события
     emitter = MacEmitter(layouts, on_edit=lambda start, end: pump.edited(start, end))
     engine = Engine(
         emitter=emitter,
         layouts=layouts,
         selection=MacSelection(emitter, layouts, AxFocus(), Pasteboard(),
-                               secure_input=tis.secure_input, later=_later,
+                               secure_input=tis.secure_input, later=delayed,
                                activity=lambda: pump.activity()),
         dicts=dicts,
         rules=AppRules.load(apps, MACOS_RULES),
@@ -126,151 +113,13 @@ def build_engine(home: Path) -> Runtime:
         pump.focus(event)
         pump.drain()
 
-    return Runtime(engine, pump, EventTap(on_input), layouts, FocusWatcher(on_focus))
+    def reload() -> None:
+        engine.reload_rules(AppRules.load(apps, MACOS_RULES))
+        log.info("правила программ перечитаны")
 
-
-class Service(QObject):
-    """Работа Runtime: подписки, таймеры, разрешения и перехват. Всё — в главном потоке."""
-
-    changed = pyqtSignal(str, str)  # раскладка и что мешает работать ("" — ничего)
-
-    def __init__(self, runtime: Runtime) -> None:
-        super().__init__()
-        self._runtime = runtime
-        self._table = runtime.layouts.table()
-        self._subscription = None
-        self._permissions: Permissions | None = None
-        self._requested: set[str] = set()
-        self._tap_failed = False
-        self._state: tuple[str, str] | None = None
-        self.drain_timer = QTimer(self)
-        self.drain_timer.setInterval(DRAIN_MS)
-        self.drain_timer.timeout.connect(runtime.pump.drain)
-        self.watch_timer = QTimer(self)
-        self.watch_timer.setInterval(WATCH_MS)
-        self.watch_timer.timeout.connect(self.watch)
-
-    @property
-    def listening(self) -> bool:
-        return self._runtime.tap.listening()
-
-    def start(self) -> None:
-        self._subscription = tis.observe(self._on_layout)
-        self._runtime.focus.start()
-        self.drain_timer.start()
-        self.watch_timer.start()
-        self._on_layout()  # раскладку могли сменить до подписки
-        self.watch()
-
-    def stop(self) -> None:
-        self.drain_timer.stop()
-        self.watch_timer.stop()
-        for stop in (self._runtime.tap.stop, self._runtime.focus.stop, self._unsubscribe):
-            try:
-                stop()
-            except Exception as exc:  # остальное остановить всё равно
-                log_failure("ошибка остановки", exc)
-
-    def _unsubscribe(self) -> None:
-        subscription, self._subscription = self._subscription, None
-        if subscription is not None:
-            subscription.stop()
-
-    def watch(self) -> None:
-        """Привести перехват в соответствие с разрешениями; закончился сам — поднять снова."""
-        status = permissions.check()
-        if status != self._permissions:
-            self._permissions = status
-            log.info("разрешения: универсальный доступ %s, мониторинг ввода %s",
-                     *("есть" if granted else "нет"
-                       for granted in (status.accessibility, status.input_monitoring)))
-        if not status.ok:
-            # без разрешения перехват не пробуем: сама попытка может показать системное окно
-            self._stop_tap()
-            self._request_missing(status)
-        elif not self.listening:
-            self._start_tap()
-        self._report()
-
-    def _request_missing(self, status: Permissions) -> None:
-        """Каждое окно — один раз за запуск и по очереди, чтобы не легли друг на друга."""
-        if not status.accessibility:
-            kind, request = "accessibility", permissions.request_accessibility
-        else:
-            kind, request = "input_monitoring", permissions.request_input_monitoring
-        if kind not in self._requested:
-            self._requested.add(kind)
-            request()
-
-    def _start_tap(self) -> None:
-        if not self._runtime.tap.start():
-            if not self._tap_failed:
-                log.error("перехват не запустился")
-            self._tap_failed = True
-            return
-        self._tap_failed = False
-        log.info("перехват запущен")
-        # начало слова могло пройти мимо; после разбора очереди, иначе её сброс снимет метку
-        self._runtime.pump.drain()
-        self._runtime.engine.lose_position()
-
-    def _stop_tap(self) -> None:
-        if not self.listening:
-            return
-        self._runtime.tap.stop()
-        log.info("перехват остановлен: нет разрешения")
-        self._runtime.pump.put(TapLost())
-        self._runtime.pump.drain()
-
-    def _on_layout(self) -> None:
-        """Уведомление о смене раскладки. Исключение отсюда ушло бы в Objective-C, а оттуда
-        вместе с сообщением — в системный журнал."""
-        try:
-            event = self._runtime.layouts.on_changed()
-            if event is not None:
-                self._runtime.pump.put(event)
-            # уже набранное разобрать по прежней таблице
-            self._runtime.pump.drain()
-            self._update_table()
-            self._report()
-        except Exception as exc:
-            log_failure("ошибка смены раскладки", exc)
-
-    def _update_table(self) -> None:
-        """ABC -> США: код раскладки тот же, события нет, а символы могли измениться."""
-        table = self._runtime.layouts.table()
-        if table != self._table:
-            self._table = table
-            self._runtime.engine.set_table(table)
-            self._runtime.engine.lose_position()
-
-    def _report(self) -> None:
-        if self.listening:
-            problem = ""
-        elif self._permissions is not None and self._permissions.ok:
-            problem = "не удалось начать слушать клавиатуру"
-        else:
-            problem = "нужны разрешения «Универсальный доступ» и «Мониторинг ввода»"
-        state = (self._runtime.layouts.current(), problem)
-        if state != self._state:  # таймер спрашивает постоянно, а значок перерисовывать незачем
-            self._state = state
-            self.changed.emit(*state)
-
-
-class StatusIcon(QSystemTrayIcon):
-    """Значок в строке меню: раскладка, красная точка при неполадке и «Выйти»."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        # у QSystemTrayIcon нет родителя-виджета: меню держим ссылкой, иначе его соберёт GC
-        self._menu = QMenu()
-        self._menu.addAction("Выйти", QApplication.quit)
-        self.setContextMenu(self._menu)
-        self.show_state("", "запускается")
-
-    def show_state(self, layout: str, problem: str) -> None:
-        self.setIcon(render_icon(layout, not problem, not problem))
-        self.setToolTip(f"{APP_NAME}: {problem or 'работает'}")
+    focus = FocusWatcher(on_focus)
+    control = EngineControl(engine, layouts, focus, reload)
+    return Runtime(engine, pump, EventTap(on_input), layouts, focus, control, delayed)
 
 
 def lock_instance(home: Path) -> QLockFile | None:
@@ -288,10 +137,28 @@ def lock_instance(home: Path) -> QLockFile | None:
     raise OSError(f"блокировка: {lock.error().name}")
 
 
-def create_service(home: Path) -> tuple[Service | None, str]:
-    """Готовая к запуску служба или None и причина, которую покажет значок."""
+def give_way(home: Path, lock: QLockFile, leave: Callable[[], None]) -> QTimer:
+    """Запуск не из «Программ»: отпустить блокировку и уйти, как только её займёт экземпляр,
+    который человек откроет оттуда. Иначе тот молча вышел бы. Таймер хранить."""
+    path = paths(home)[0].parent / LOCK_NAME
+    lock.unlock()
+    timer = QTimer()
+    timer.setInterval(GIVE_WAY_MS)
+    timer.timeout.connect(lambda: leave() if path.exists() else None)
+    timer.start()
+    return timer
+
+
+def restart() -> None:
+    """«Перезапустить»: выйти, а новый экземпляр откроется, когда блокировка освободится."""
+    if bundle.reopen_after_exit():
+        QApplication.quit()
+
+
+def create_service(home: Path, located: bool = True) -> tuple[Service | None, str]:
+    """Готовая к запуску служба или None и причина, которую покажут значок и окно."""
     try:
-        return Service(build_engine(home)), ""
+        return Service(build_engine(home), located), ""
     except NotReady as exc:
         log.error("не запущено: %s", exc.reason)
         return None, exc.reason
@@ -335,17 +202,20 @@ def main() -> int:
     service = None
     try:
         app = QApplication(sys.argv[:1])  # ключи Qt вроде -platformpluginpath не принимаем
-        app.setApplicationName(APP_NAME)
-        app.setQuitOnLastWindowClosed(False)
-        icon = StatusIcon()
-        icon.show()
-        service, problem = create_service(home)
+        setup_app(app)
+        located = bundle.location_ok()
+        if not located:
+            timer = give_way(home, lock, QApplication.quit)  # noqa: F841 — держим ссылкой
+        service, problem = create_service(home, located)
+        control = BrokenControl(problem) if service is None else service.control
+        interface = Interface(home, control, service, restart)
         if service is not None:
-            service.changed.connect(icon.show_state)
             app.aboutToQuit.connect(service.stop)  # и при выходе из системы
             problem = start_service(service)
-        if problem:
-            icon.show_state("", problem)
+            if problem:
+                control.set_problem(problem)
+                control.notify()
+        interface.show()
         return app.exec()
     finally:
         if service is not None:
