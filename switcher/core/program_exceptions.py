@@ -137,21 +137,22 @@ class ProgramExceptions:
         apps[name] = (Mode.TERMINAL if terminal else Mode.MANUAL).value
         _write(self._path, entries)
 
-    def remove(self, app_class: str) -> None:
+    def remove(self, *app_classes: str) -> None:
         """Встроенное исключение перекрываем записью auto, пользовательское удаляем.
-        "<префикс>*" правит секцию [prefixes]."""
-        name = app_class.strip().lower()
-        section, defaults = "apps", self._builtin.apps
-        if name.endswith("*"):
-            name, section, defaults = name[:-1], "prefixes", self._builtin.prefixes
+        "<префикс>*" правит секцию [prefixes]. Все — одной записью файла."""
         entries = _read(self._path)
-        target = entries[section]
-        if name in defaults:
-            if target.get(name) == "auto":
-                return
-            target[name] = Mode.AUTO.value
-        elif name in target:
-            del target[name]
-        else:
-            return
-        _write(self._path, entries)
+        changed = False
+        for app_class in app_classes:
+            name = app_class.strip().lower()
+            section, defaults = "apps", self._builtin.apps
+            if name.endswith("*"):
+                name, section, defaults = name[:-1], "prefixes", self._builtin.prefixes
+            target = entries[section]
+            if name in defaults:
+                changed |= target.get(name) != Mode.AUTO.value
+                target[name] = Mode.AUTO.value
+            elif name in target:
+                del target[name]
+                changed = True
+        if changed:
+            _write(self._path, entries)

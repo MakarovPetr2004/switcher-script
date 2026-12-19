@@ -71,12 +71,12 @@ class ExceptionStore:
             return
         self._save(words | {word})
 
-    def remove(self, word: str) -> None:
-        word = word.strip().lower()
+    def remove(self, *removed: str) -> None:
+        """Все слова разом; ни одного нет в файле — без записи."""
         words = self._read_for_write()
-        if word not in words:
-            return
-        self._save(words - {word})
+        rest = words - {word.strip().lower() for word in removed}
+        if rest != words:
+            self._save(rest)
 
 
 class StateStore:

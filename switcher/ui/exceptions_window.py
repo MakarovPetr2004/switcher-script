@@ -5,7 +5,7 @@ from collections.abc import Callable
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QIcon, QPalette
 from PyQt6.QtWidgets import (
-    QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QAbstractItemView, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -27,6 +27,8 @@ def _tab(caption: str) -> tuple[QWidget, QLabel, QListWidget, QPushButton, QPush
     page = QWidget()
     items = QListWidget()
     items.setAlternatingRowColors(True)
+    # Shift — диапазон, Ctrl (на Mac — Cmd) — по одной
+    items.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
     items.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)  # длинное — «…»
     plus_minus = QFrame()
     plus_minus.setObjectName("plusMinus")
@@ -112,9 +114,9 @@ class ExceptionsWindow(QWidget):
         self.tabs.currentChanged.connect(self.segments.setCurrentIndex)
 
         self.words_plus.clicked.connect(self._add_word)
-        self.words_minus.clicked.connect(self._remove_word)
+        self.words_minus.clicked.connect(self._remove_words)
         self.programs_plus.clicked.connect(self._add_program)
-        self.programs_minus.clicked.connect(self._remove_program)
+        self.programs_minus.clicked.connect(self._remove_programs)
 
     def refresh(self) -> None:
         """Перечитать файлы и каталог программ: их меняют самообучение и ручные правки."""
@@ -155,10 +157,10 @@ class ExceptionsWindow(QWidget):
         if ok and word.strip():
             self._edit(lambda: self._words.add(word))
 
-    def _remove_word(self) -> None:
-        item = self.words_list.currentItem()
-        if item is not None:
-            self._edit(lambda: self._words.remove(item.text()))
+    def _remove_words(self) -> None:
+        words = [item.text() for item in self.words_list.selectedItems()]
+        if words:
+            self._edit(lambda: self._words.remove(*words))
 
     # --- программы ---
 
@@ -178,11 +180,10 @@ class ExceptionsWindow(QWidget):
             app_class, terminal = picked
             self._edit(lambda: self._programs.add(app_class, terminal), reload=True)
 
-    def _remove_program(self) -> None:
-        item = self.programs_list.currentItem()
-        if item is not None:
-            app_class = item.data(_CLASS)
-            self._edit(lambda: self._programs.remove(app_class), reload=True)
+    def _remove_programs(self) -> None:
+        classes = [item.data(_CLASS) for item in self.programs_list.selectedItems()]
+        if classes:
+            self._edit(lambda: self._programs.remove(*classes), reload=True)
 
     # ---
 

@@ -350,6 +350,76 @@ def test_minus_word_unreadable_file_is_shown(qapp, tmp_path, errors):
     assert path.read_bytes() == b"\xff\xfe\n"
 
 
+def _select_many(widget, *texts):
+    """Щелчок, а дальше щелчки с Ctrl (на Mac Qt так называет Cmd)."""
+    modifier = Qt.KeyboardModifier.NoModifier
+    for text in texts:
+        [item] = widget.findItems(text, Qt.MatchFlag.MatchExactly)
+        widget.scrollToItem(item)
+        QTest.mouseClick(widget.viewport(), Qt.MouseButton.LeftButton, modifier,
+                         widget.visualItemRect(item).center())
+        modifier = Qt.KeyboardModifier.ControlModifier
+
+
+def test_minus_removes_all_selected_words(qapp, tmp_path, monkeypatch):
+    (tmp_path / "exceptions.txt").write_text("a\nb\nc\nd\n", encoding="utf-8")
+    window, _, words = _exceptions_window(tmp_path)
+    writes = []
+    save = words._save
+    monkeypatch.setattr(words, "_save", lambda rest: writes.append(rest) or save(rest))
+    window.show()
+    try:
+        _select_many(window.words_list, "a", "c")
+        window.words_minus.click()
+        assert words.words() == _texts(window.words_list) == ["b", "d"]
+        assert len(writes) == 1
+    finally:
+        window.close()
+
+
+def test_shift_click_selects_range(qapp, tmp_path):
+    (tmp_path / "exceptions.txt").write_text("a\nb\nc\nd\n", encoding="utf-8")
+    window, _, words = _exceptions_window(tmp_path)
+    window.show()
+    try:
+        _select_many(window.words_list, "b")
+        [last] = window.words_list.findItems("d", Qt.MatchFlag.MatchExactly)
+        QTest.mouseClick(window.words_list.viewport(), Qt.MouseButton.LeftButton,
+                         Qt.KeyboardModifier.ShiftModifier,
+                         window.words_list.visualItemRect(last).center())
+        window.words_minus.click()
+        assert words.words() == ["a"]
+    finally:
+        window.close()
+
+
+def test_minus_removes_all_selected_programs_and_reloads_once(qapp, tmp_path):
+    (tmp_path / "apps.toml").write_text('[apps]\n"foot" = "terminal"\n', encoding="utf-8")
+    control = FakeControl()
+    window, programs, _ = _exceptions_window(tmp_path, control)
+    window.tabs.setCurrentIndex(1)
+    window.show()
+    try:
+        _select_many(window.programs_list, "foot", "steam (по умолчанию)",
+                     "steam_app_* (по умолчанию)")
+        window.programs_minus.click()
+        left = [program.app_class for program in programs.list()]
+        assert not {"foot", "steam", "steam_app_*"} & set(left) and "code" in left
+        assert control.calls == [("reload_rules",)]
+    finally:
+        window.close()
+
+
+def test_minus_without_selection_does_nothing(qapp, tmp_path):
+    (tmp_path / "exceptions.txt").write_text("a\n", encoding="utf-8")
+    control = FakeControl()
+    window, _, words = _exceptions_window(tmp_path, control)
+    window.words_minus.click()
+    window.programs_minus.click()
+    assert words.words() == ["a"]
+    assert control.calls == [] and not (tmp_path / "apps.toml").exists()
+
+
 def test_remove_builtin_program_writes_auto_and_reloads(qapp, tmp_path):
     control = FakeControl()
     window, programs, _ = _exceptions_window(tmp_path, control)
