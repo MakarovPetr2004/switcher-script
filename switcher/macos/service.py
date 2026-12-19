@@ -93,10 +93,11 @@ class Service(QObject):
         self._retry_at = float("-inf")  # раньше перехват снова не пробовать
         self._retry_pause = 0.0
         self._woke = False  # Mac проснулся, а перехват после этого ещё не запущен
+        self._checking = False  # перехват ещё не ответил, прошло ли во сне нажатие мимо
         self._state: tuple[str, str] | None = None
         self.drain_timer = QTimer(self)
         self.drain_timer.setInterval(DRAIN_MS)
-        self.drain_timer.timeout.connect(runtime.pump.drain)
+        self.drain_timer.timeout.connect(self._on_drain_timer)
         self.watch_timer = QTimer(self)
         self.watch_timer.setInterval(WATCH_MS)
         self.watch_timer.timeout.connect(self.watch)
@@ -179,6 +180,7 @@ class Service(QObject):
     def _start_tap(self) -> None:
         if time.monotonic() < self._retry_at:
             return
+        self._check_missed()  # новый запуск забудет, что после прошлого уже нажимали
         if not self._runtime.tap.start():
             if not self._tap_failed:
                 log.error("перехват не запустился")
@@ -190,13 +192,27 @@ class Service(QObject):
         self._reset_retry()
         log.info("перехват запущен")
         woke, self._woke = self._woke, False
+        if woke:
+            # обычно во сне никто ничего не нажимал, но узнать это можно не сразу
+            self._checking = True
+            self._runtime.pump.doubt_first_word()
         self._runtime.pump.drain()
-        # Начало слова могло пройти мимо; после разбора очереди, иначе её сброс снимет метку.
-        # После сна обычно никто ничего не нажимал, и пропускать слово незачем.
         if not woke:
+            # начало слова могло пройти мимо; после разбора очереди, иначе её сброс снимет метку
             self._runtime.engine.lose_position()
-        elif self._runtime.tap.missed_press:
-            self._runtime.pump.skip_first_word()
+
+    def _check_missed(self) -> None:
+        """Узнать, не прошло ли нажатие мимо, пока Mac спал; ответ бывает не сразу."""
+        if self._checking:
+            missed = self._runtime.tap.missed_press()
+            if missed is not None:
+                self._checking = False
+                self._runtime.pump.resolve_doubt(missed)
+
+    def _on_drain_timer(self) -> None:
+        self._runtime.pump.drain()
+        self._runtime.tap.remember_count()
+        self._check_missed()
 
     def _stop_tap(self) -> None:
         if not self.listening:

@@ -24,10 +24,9 @@ MAGIC = 0x4D535750  # метка своих событий (kCGEventSourceUserDa
 START_TIMEOUT = 2.0  # сколько ждать, пока поток поднимет перехват
 _STOP_TIMEOUT = 2.0
 _LOOP_SECONDS = 1.0
-# Секунды: событие доходит до перехвата с задержкой, и время одного нажатия у нас и у системы
-# расходится. Заметно меньше промежутка между клавишами при быстром наборе (0,1 с).
-_SAME_PRESS = 0.05
-_NOT_STOPPED = (float("inf"), float("inf"))
+# Секунды: новое нажатие появляется в счётчике системы с опозданием до 0,5 с (замер на macOS 27.2)
+_COUNT_DELAY = 0.75
+_SLEPT = 0.1  # секунды: часы, идущие во сне, ушли дальше — Мак спал
 
 # Биты NX_DEVICE*KEYMASK из IOKit/hidsystem/IOLLEvent.h: у каждой клавиши свой, общий
 # kCGEventFlagMaskShift не скажет, какой из двух Shift отпущен. PyObjC их не даёт.
@@ -138,9 +137,9 @@ def moment() -> tuple[float, float]:
     return time.monotonic(), time.clock_gettime(time.CLOCK_MONOTONIC)
 
 
-def seconds_since_press() -> float:
-    """Сколько секунд назад нажали клавишу на клавиатуре; перехват для этого не нужен."""
-    return Quartz.CGEventSourceSecondsSinceLastEventType(
+def press_count() -> int:
+    """Сколько раз нажимали клавиши на клавиатуре; перехват для этого не нужен."""
+    return Quartz.CGEventSourceCounterForEventType(
         Quartz.kCGEventSourceStateHIDSystemState, Quartz.kCGEventKeyDown)
 
 
@@ -227,11 +226,12 @@ class _Session:
             self._sink(TapLost())
             return
         raw = _read(kind, event)
+        if kind == Quartz.kCGEventKeyDown:
+            self._on_press()  # и печать, своя и чужая: счётчик системы мог вырасти и от неё
         translated = translate(raw, t)
         if translated is None:
             return
         if kind == Quartz.kCGEventKeyDown and not raw.source_pid:
-            self._on_press()
             self._sink(Press(translated, held_modifiers(raw.flags)))
         else:
             self._sink(translated)
@@ -255,57 +255,48 @@ class _Session:
             log_failure("ошибка перехвата", exc)
 
 
+class _LastPress:
+    """Последнее нажатие, которое видел перехват, и счётчик системы в тишине после него."""
+
+    def __init__(self, at: tuple[float, float]) -> None:
+        self.at = at
+        self.count: int | None = None  # ещё не запомнили
+
+
 class EventTap:
     """Перехват ввода. sink зовётся из потока перехвата и не должен его задерживать.
 
-    start и stop — из одного (главного) потока.
+    start, stop, remember_count и missed_press — из одного (главного) потока.
     """
 
     def __init__(self, sink: Callable[[object], None],
                  clock: Callable[[], float] = time.monotonic,
                  moment: Callable[[], tuple[float, float]] = moment,
-                 since_press: Callable[[], float] = seconds_since_press) -> None:
+                 press_count: Callable[[], int] = press_count) -> None:
         self._sink = sink
         self._clock = clock
         self._moment = moment
-        self._since_press = since_press
-        self._last_press: tuple[float, float] | None = None
-        self._stopped = _NOT_STOPPED  # когда остановили; закончился сам — неизвестно
+        self._press_count = press_count
+        self._count_failed = False  # об ошибке счётчика уже записано
+        # Каждое нажатие — новый объект: счётчик, прочитанный для прошлого, к нему не попадёт.
+        # None — перехват прервался раньше, чем счётчик запомнили.
+        self._last: _LastPress | None = None
+        self._last_at_start: _LastPress | None = None
+        self._started = (0.0, 0.0)
         self._session: _Session | None = None
-        # могли ли до последнего start() нажать клавишу, которой перехват не видел
-        self.missed_press = True
 
     def start(self) -> bool:
         """Начать слушать; False — нет разрешения или поток не поднялся."""
         if self.listening():
             return True
-        last_press = self._last_press  # до запуска: новый перехват сразу может получить другое
-        session = _Session(self._sink, self._clock, self._on_press)
+        self._last_at_start = self._last  # до запуска: новый перехват сразу может получить другое
+        session = _Session(self._pass, self._clock, self._on_press)
         if not session.start():
             session.stop()
             return False
         self._session = session
-        self.missed_press = not self._is_last(last_press)
-        self._stopped = _NOT_STOPPED
+        self._started = self._moment()
         return True
-
-    def _on_press(self) -> None:
-        self._last_press = self._moment()
-
-    def _is_last(self, press: tuple[float, float] | None) -> bool:
-        """Было ли это нажатие на клавиатуре последним; узнать не удалось — False.
-
-        Нажатие после остановки — уже другое, каким бы близким оно ни было. Считает ли система
-        время сна, в документации не сказано: годится совпадение по любым из двух часов."""
-        if press is None:
-            return False
-        try:
-            since = self._since_press()
-            return any(abs(since - (now - then)) <= _SAME_PRESS and since >= now - stopped
-                       for now, then, stopped in zip(self._moment(), press, self._stopped))
-        except Exception as exc:
-            log_failure("не удалось узнать время последнего нажатия", exc)
-            return False
 
     def listening(self) -> bool:
         """Слушает ли сейчас; поток мог закончиться и сам, без stop()."""
@@ -314,5 +305,70 @@ class EventTap:
     def stop(self) -> None:
         session, self._session = self._session, None
         if session is not None:
-            self._stopped = self._moment()  # до остановки: дальше нажатия могут пройти мимо
             session.stop()
+            self._forget_uncounted()
+
+    # --- не прошло ли нажатие мимо перехвата
+
+    def remember_count(self) -> None:
+        """Запомнить счётчик системы в тишине после последнего нажатия. Звать по таймеру.
+
+        Для одного нажатия — один раз: позже в счётчик попало бы и то, что прошло мимо."""
+        last = self._last
+        if last is None or last.count is not None:
+            return
+        awake, slept = self._since(last.at)
+        if not slept and awake < _COUNT_DELAY:
+            return
+        count = None if slept else self._read_count()
+        if count is None:
+            self._forget_uncounted()
+        else:
+            last.count = count
+
+    def missed_press(self) -> bool | None:
+        """Нажимали ли клавиши, пока перехват до последнего start() не работал.
+
+        None — пока неизвестно, спросить позже; узнать нельзя — True. Нажатия после ответа
+        его не меняют, поэтому спрашивать, пока не ответит, и только один раз."""
+        last = self._last
+        if last is None or last.count is None or last is not self._last_at_start:
+            return True
+        if not self.listening():
+            return None
+        awake, slept = self._since(self._started)
+        if slept or awake < _COUNT_DELAY:  # после сна перехват запустят заново
+            return None
+        return self._read_count() != last.count or self._last is not last
+
+    def _since(self, start: tuple[float, float]) -> tuple[float, bool]:
+        """Сколько прошло без учёта сна и был ли сон."""
+        awake, total = (now - then for now, then in zip(self._moment(), start))
+        return awake, total - awake > _SLEPT
+
+    def _read_count(self) -> int | None:
+        """Счётчик нажатий; None — узнать не удалось."""
+        try:
+            count = self._press_count()
+            if not isinstance(count, int) or count <= 0:  # хотя бы одно нажатие уже было
+                raise ValueError
+            return count
+        except Exception as exc:
+            if not self._count_failed:  # повторы выдали бы ритм набора
+                self._count_failed = True
+                log_failure("не удалось узнать число нажатий", exc)
+            return None
+
+    def _on_press(self) -> None:
+        self._last = _LastPress(self._moment())
+
+    def _pass(self, item: object) -> None:
+        if isinstance(item, TapLost):
+            self._forget_uncounted()
+        self._sink(item)
+
+    def _forget_uncounted(self) -> None:
+        """Перехват прервался: счётчик уже не скажет, было ли последнее нажатие последним."""
+        last = self._last
+        if last is not None and last.count is None:
+            self._last = None

@@ -10,11 +10,13 @@ from PyQt6.QtWidgets import QApplication, QLabel
 
 from switcher.core.events import Act, FocusChanged, Key, LayoutChanged
 from switcher.core.keymap import PC_TABLE
-from switcher.macos import app, bundle, interface, permissions
+from switcher.macos import app, bundle, interface, permissions, tap
 from switcher.macos import service as service_module
+from switcher.macos.codes import CODE_TO_KEYCODE
 from switcher.macos.interface import Interface
 from switcher.macos.permissions import Permissions
-from switcher.macos.tap import Press, TapLost
+from switcher.macos.tap import EventTap, Press, RawEvent, TapLost
+from test_tap import FakeQuartz, Keyboard
 
 ABC, US = "com.apple.keylayout.ABC", "com.apple.keylayout.US"
 RU = "com.apple.keylayout.Russian"
@@ -64,7 +66,14 @@ class FakeTap:
         self.on = False
         self.works = True
         self.starts = 0
-        self.missed_press = True
+        self.missed = True  # ответ missed_press
+        self.remembers = 0
+
+    def remember_count(self):
+        self.remembers += 1
+
+    def missed_press(self):
+        return self.missed
 
     def listening(self):
         return self.on
@@ -694,8 +703,9 @@ def test_first_word_after_wake_is_fixed(system, runtime, service):
     """Пока перехват стоял, клавиш не нажимали: пропускать слово незачем."""
     service.start()
     type_word(runtime, "Space")
-    runtime.tap.missed_press = False
+    runtime.tap.missed = False
     system.wake.callback()
+    service.drain_timer.timeout.emit()
     type_word(runtime, *GHBDTN, "Space")
     runtime.pump.drain()
     assert text(system.posted) == "привет"
@@ -713,8 +723,9 @@ def test_first_word_after_wake_is_skipped_if_key_was_missed(system, runtime, ser
 def test_word_started_before_sleep_is_forgotten(system, runtime, service):
     service.start()
     type_word(runtime, "Space", "KeyA")
-    runtime.tap.missed_press = False
+    runtime.tap.missed = False
     system.wake.callback()
+    service.drain_timer.timeout.emit()
     type_word(runtime, *GHBDTN, "Space")  # хвост слова, начатого до сна
     runtime.pump.drain()
     assert system.posted == []
@@ -731,12 +742,13 @@ ORDERS = {
 }
 
 
-def sleep_and_wake(system, runtime, order):
+def sleep_and_wake(system, runtime, service, order):
     for step in ORDERS[order]:
         if step == "wake":
             system.wake.callback()
         else:
             runtime.focus.send(step)
+    service.drain_timer.timeout.emit()
 
 
 @pytest.mark.parametrize("order", ORDERS)
@@ -746,8 +758,8 @@ def test_first_word_after_sleep_is_skipped_in_any_order(system, runtime, service
     service.start()
     started = reason == "word was started"
     type_word(runtime, "Space", *(["KeyA"] if started else []))
-    runtime.tap.missed_press = not started
-    sleep_and_wake(system, runtime, order)
+    runtime.tap.missed = not started
+    sleep_and_wake(system, runtime, service, order)
     type_word(runtime, *GHBDTN, "Space")
     runtime.pump.drain()
     assert system.posted == []
@@ -761,8 +773,8 @@ def test_first_word_after_sleep_is_skipped_in_any_order(system, runtime, service
 def test_first_word_after_sleep_is_fixed_in_any_order(system, runtime, service, order, last):
     service.start()
     type_word(runtime, "KeyA", last)
-    runtime.tap.missed_press = False
-    sleep_and_wake(system, runtime, order)
+    runtime.tap.missed = False
+    sleep_and_wake(system, runtime, service, order)
     type_word(runtime, *GHBDTN, "Space")
     runtime.pump.drain()
     assert text(system.posted) == "привет"
@@ -773,7 +785,7 @@ def test_started_word_is_remembered_through_password_field(system, runtime, serv
     service.start()
     type_word(runtime, "Space", "KeyA")
     runtime.pump.drain()
-    runtime.tap.missed_press = False
+    runtime.tap.missed = False
     system.tis.secure = True
     runtime.focus.send(AWAY)
     system.wake.callback()
@@ -788,7 +800,7 @@ def test_press_outside_programs_does_not_use_up_skip(system, runtime, service):
     """Клавиша, нажатая до возврата фокуса, в слово не попала."""
     service.start()
     type_word(runtime, "Space", "KeyA")
-    runtime.tap.missed_press = False
+    runtime.tap.missed = False
     runtime.focus.send(AWAY)
     system.wake.callback()
     type_word(runtime, "Enter")
@@ -811,10 +823,12 @@ def test_window_change_without_sleep_is_as_before(system, runtime, service):
 def test_word_after_wake_is_fixed_when_tap_starts_later(system, runtime, service):
     service.start()
     type_word(runtime, "Space")
-    runtime.tap.missed_press = runtime.tap.works = False
+    runtime.tap.missed = runtime.tap.works = False
     system.wake.callback()
+    service.drain_timer.timeout.emit()
     runtime.tap.works = True
     service.watch()
+    service.drain_timer.timeout.emit()
     type_word(runtime, *GHBDTN, "Space")
     runtime.pump.drain()
     assert text(system.posted) == "привет"
@@ -822,7 +836,7 @@ def test_word_after_wake_is_fixed_when_tap_starts_later(system, runtime, service
 
 @pytest.mark.parametrize("event", ["launch", "dead tap", "permission", "permission after wake"])
 def test_other_starts_skip_word_as_before(system, runtime, service, event):
-    runtime.tap.missed_press = False
+    runtime.tap.missed = False
     service.start()
     if event != "launch":
         type_word(runtime, "Space")
@@ -839,6 +853,164 @@ def test_other_starts_skip_word_as_before(system, runtime, service, event):
     type_word(runtime, *GHBDTN, "Space")
     runtime.pump.drain()
     assert system.posted == []
+
+
+def fixed(system, runtime):
+    """Что напечатала правка после ghbdtn и пробела."""
+    system.posted.clear()
+    system.tis.selected = ABC
+    system.tis.callback()
+    type_word(runtime, *GHBDTN, "Space")
+    runtime.pump.drain()
+    return text(system.posted)
+
+
+def press_with(runtime, code, *held):
+    """Сочетание: модификаторы зажали, нажали клавишу и всё отпустили."""
+    now = time.monotonic
+    for modifier in held:
+        runtime.tap.sink(Key(modifier, Act.DOWN, now()))
+    runtime.tap.sink(Press(Key(code, Act.DOWN, now()), frozenset(held)))
+    for released in (code, *held):
+        runtime.tap.sink(Key(released, Act.UP, now()))
+
+
+def test_word_typed_before_answer_is_skipped(system, runtime, service):
+    """Счётчик нажатий опаздывает: пока он не сверен, слово не исправляем."""
+    service.start()
+    type_word(runtime, "Space")
+    runtime.tap.missed = None
+    system.wake.callback()
+    service.drain_timer.timeout.emit()
+    assert fixed(system, runtime) == ""
+    runtime.tap.missed = True  # перехват видел нажатие раньше сверки
+    service.drain_timer.timeout.emit()
+    assert fixed(system, runtime) == "привет"  # пропуск был один
+
+
+def test_presses_outside_programs_keep_answer(system, runtime, service):
+    service.start()
+    type_word(runtime, "Space")
+    runtime.focus.send(AWAY)
+    runtime.tap.missed = False
+    system.wake.callback()
+    service.drain_timer.timeout.emit()
+    runtime.tap.missed = True  # после сверки ввели пароль
+    type_word(runtime, "KeyA", "Enter")
+    service.drain_timer.timeout.emit()
+    runtime.focus.send(EDITOR)
+    assert fixed(system, runtime) == "привет"
+
+
+def test_missed_press_is_remembered_through_second_sleep(system, runtime, service):
+    """Мимо прошло нажатие в первом сне, а второй сон прошёл без нажатий."""
+    service.start()
+    type_word(runtime, "Space")
+    runtime.focus.send(AWAY)
+    system.wake.callback()
+    runtime.tap.missed = True
+    system.wake.callback()  # таймер между пробуждениями не успел
+    runtime.tap.missed = False
+    service.drain_timer.timeout.emit()
+    runtime.focus.send(EDITOR)
+    assert fixed(system, runtime) == ""
+
+
+def test_count_is_remembered_by_timer(runtime, service):
+    service.start()
+    service.drain_timer.timeout.emit()
+    assert runtime.tap.remembers == 1
+
+
+@pytest.mark.parametrize("missed", [False, True])
+def test_first_word_after_real_tap_restart(qapp, system, tmp_path, monkeypatch, missed):
+    """Настоящий EventTap: от нажатия в системе до правки."""
+    monkeypatch.setattr(tap, "Quartz", FakeQuartz())
+    keyboard = Keyboard()
+    monkeypatch.setattr(app, "EventTap", lambda sink: EventTap(
+        sink, moment=keyboard.moment, press_count=keyboard.count))
+    runtime = app.build_engine(tmp_path)
+    service = app.Service(runtime)
+
+    def work():
+        for _ in range(4):
+            keyboard.wait(0.25)
+            service.drain_timer.timeout.emit()
+
+    def type_codes(*codes):
+        for code in codes:
+            keyboard.press()
+            tap.Quartz.send(RawEvent(tap.Quartz.kCGEventKeyDown, CODE_TO_KEYCODE[code],
+                                     0, False, 0, 0))
+        runtime.pump.drain()
+
+    try:
+        service.start()
+        type_codes("KeyA", "Space")
+        work()
+        runtime.focus.send(AWAY)
+        keyboard.wait(3600, asleep=True)
+        if missed:
+            keyboard.press()
+        system.wake.callback()
+        work()
+        for _ in range(8):  # пароль: перехват его не видит
+            keyboard.press()
+        runtime.focus.send(EDITOR)
+        work()
+        type_codes(*GHBDTN, "Space")
+        assert text(system.posted) == ("" if missed else "привет")
+    finally:
+        service.stop()
+
+
+COMBOS = {"lock": ("KeyQ", "ControlLeft", "MetaLeft"), "save": ("KeyS", "MetaRight"),
+          "control": ("KeyA", "ControlRight"), "option": ("Backspace", "AltLeft")}
+
+
+@pytest.mark.parametrize("combo", COMBOS)
+def test_started_word_is_remembered_through_combo(system, runtime, service, combo):
+    """По сочетанию движок забывает слово, а начало его на экране осталось."""
+    service.start()
+    type_word(runtime, "Space", "KeyA")
+    press_with(runtime, *COMBOS[combo])
+    runtime.tap.missed = False
+    sleep_and_wake(system, runtime, service, "wake between")
+    assert fixed(system, runtime) == ""
+    assert fixed(system, runtime) == "привет"
+
+
+@pytest.mark.parametrize("combo", COMBOS)
+@pytest.mark.parametrize("reason", ["word was started", "press was missed", "not checked yet"])
+def test_combo_after_sleep_does_not_use_up_skip(system, runtime, service, combo, reason):
+    service.start()
+    type_word(runtime, "Space", *(["KeyA"] if reason == "word was started" else []))
+    runtime.tap.missed = {"word was started": False, "press was missed": True}.get(reason)
+    sleep_and_wake(system, runtime, service, "wake between")
+    press_with(runtime, *COMBOS[combo])
+    runtime.tap.missed = runtime.tap.missed is not False
+    service.drain_timer.timeout.emit()
+    assert fixed(system, runtime) == ""
+    assert fixed(system, runtime) == "привет"
+
+
+@pytest.mark.parametrize("combo", COMBOS)
+def test_combo_without_sleep_is_as_before(system, runtime, service, combo):
+    service.start()
+    type_word(runtime, "Space", "KeyA")
+    press_with(runtime, *COMBOS[combo])
+    assert fixed(system, runtime) == "привет"
+
+
+def test_press_after_combo_forgets_started_word(system, runtime, service):
+    """После сочетания начали и закончили другое слово: после сна пропускать нечего."""
+    service.start()
+    type_word(runtime, "Space", "KeyA")
+    press_with(runtime, *COMBOS["save"])
+    type_word(runtime, "KeyA", "Space")
+    runtime.tap.missed = False
+    sleep_and_wake(system, runtime, service, "wake between")
+    assert fixed(system, runtime) == "привет"
 
 
 def test_wake_error_does_not_leave_callback(system, service, monkeypatch, caplog):

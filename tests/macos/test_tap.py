@@ -364,159 +364,294 @@ def test_start_after_loop_died(quartz, make, caplog):
 
 
 class Keyboard:
-    """Часы и клавиатура системы: сколько секунд назад было последнее нажатие.
+    """Часы и счётчик нажатий системы.
 
-    uptime во сне стоит, total идёт; по каким часам отвечает система, в документации нет.
+    uptime во сне стоит, total идёт. Новое нажатие видно в счётчике не сразу, а через lag секунд.
     """
 
-    def __init__(self, sleeps_count):
+    def __init__(self, lag=0.5):
         self.uptime, self.total = 100.0, 5000.0
-        self.sleeps_count = sleeps_count
-        self.pressed = None
+        self.lag = lag
+        self.presses = [0.0] * 700  # нажимали и до запуска программы
+        self.reads = 0
 
     def moment(self):
         return self.uptime, self.total
 
     def press(self):
-        self.pressed = self.moment()
+        self.presses.append(self.uptime)
 
     def wait(self, seconds, asleep=False):
         self.uptime += 0 if asleep else seconds
         self.total += seconds
 
-    def since_press(self):
-        return (self.total - self.pressed[1] if self.sleeps_count
-                else self.uptime - self.pressed[0])
+    def count(self):
+        self.reads += 1
+        return sum(pressed + self.lag <= self.uptime for pressed in self.presses)
 
 
-@pytest.fixture(params=[False, True], ids=["без сна", "со сном"])
+@pytest.fixture(params=[0.0, 0.25, 0.5], ids=lambda lag: f"lag {lag}")
 def keyboard(request):
     return Keyboard(request.param)
 
 
-@pytest.fixture
-def restarted(quartz, make, keyboard):
-    """Нажатие при перехвате, сон, between() — и перехват запущен снова."""
-    def run(between=lambda: None, repeat=False, source_pid=0):
-        item = make(lambda _: None, moment=keyboard.moment, since_press=keyboard.since_press)
-        item.start()
-        keyboard.press()
-        keyboard.wait(0.03)  # событие дошло до перехвата не сразу
-        quartz.send(raw(DOWN, 0x05, repeat=repeat, source_pid=source_pid))
-        keyboard.wait(30)
-        item.stop()
-        keyboard.wait(3600, asleep=True)
+class Desk:
+    """Перехват, клавиатура и таймер службы раз в 0,25 с."""
+
+    def __init__(self, quartz, item, keyboard):
+        self.quartz, self.item, self.keyboard = quartz, item, keyboard
+
+    def press(self, **fields):
+        """Нажатие, которое перехват увидел."""
+        self.keyboard.press()
+        self.keyboard.wait(0.03)  # событие дошло до перехвата не сразу
+        self.quartz.send(raw(DOWN, 0x05, **fields))
+
+    def work(self, seconds):
+        for _ in range(round(seconds / 0.25)):
+            self.keyboard.wait(0.25)
+            self.item.remember_count()
+
+    def sleep(self, between=lambda: None):
+        """Сон, between() и перезапуск перехвата при пробуждении."""
+        self.keyboard.wait(3600, asleep=True)
         between()
-        keyboard.wait(1)
-        item.start()
-        return item
+        self.restart()
 
-    return run
+    def restart(self):
+        self.item.stop()
+        self.item.start()
+
+    def verdict(self):
+        """Ответ, когда он готов; раньше 0,75 с хорошего ответа не бывает."""
+        for tick in range(4):
+            answer = self.item.missed_press()
+            if answer is not None:
+                assert answer or tick == 3
+                return answer
+            self.work(0.25)
+        raise AssertionError("ответа нет")
 
 
-def test_sleep_without_presses_misses_nothing(restarted):
-    assert restarted().missed_press is False
-
-
-def test_press_without_tap_is_noticed(restarted, keyboard):
-    assert restarted(keyboard.press).missed_press is True
-
-
-@pytest.mark.parametrize(("gap", "stopped_first"), [(0.01, True), (0.15, True), (0.15, False)])
-def test_press_during_restart_is_noticed(quartz, make, keyboard, gap, stopped_first):
-    """Человек печатает, пока перехват перезапускается: соседнее нажатие — не то же самое."""
-    item = make(lambda _: None, moment=keyboard.moment, since_press=keyboard.since_press)
+@pytest.fixture
+def desk(quartz, make, keyboard):
+    item = make(lambda _: None, moment=keyboard.moment, press_count=keyboard.count)
     item.start()
-    keyboard.press()
-    quartz.send(raw(DOWN, 0x31))
-    if stopped_first:
-        item.stop()
-        keyboard.wait(gap)
-        keyboard.press()
-    else:  # нажатие система приняла, а до перехвата оно дойти не успело
-        keyboard.wait(gap)
-        keyboard.press()
-        item.stop()
-    keyboard.wait(0.02)
-    item.start()
-    assert item.missed_press is True
+    return Desk(quartz, item, keyboard)
 
 
-def test_restart_right_after_press_misses_nothing(quartz, make, keyboard):
-    item = make(lambda _: None, moment=keyboard.moment, since_press=keyboard.since_press)
-    for _ in range(2):  # остановка прошлого раза на следующий не влияет
-        item.start()
-        keyboard.press()
-        keyboard.wait(0.01)
-        quartz.send(raw(DOWN, 0x31))
-        keyboard.wait(0.01)
-        item.stop()
-        keyboard.wait(0.02)
-    item.start()
-    assert item.missed_press is False
+def test_sleep_without_presses_misses_nothing(desk):
+    desk.press()
+    desk.work(1)
+    desk.sleep()
+    assert desk.verdict() is False
 
 
-def test_press_seen_before_sleep_only_by_system_is_noticed(quartz, restarted):
-    """Последним печатала другая программа: о нажатиях человека перехват не знает ничего."""
-    assert restarted(source_pid=500).missed_press is True
+def test_answer_waits_for_late_count(desk):
+    desk.press()
+    desk.work(1)
+    desk.sleep()
+    for _ in range(2):
+        assert desk.item.missed_press() is None
+        desk.work(0.25)
+    assert desk.item.missed_press() is None  # прошло 0,5 с
 
 
-def test_first_start_may_have_missed_press(make, keyboard):
-    item = make(lambda _: None, moment=keyboard.moment, since_press=keyboard.since_press)
-    item.start()
-    assert item.missed_press is True
+@pytest.mark.parametrize("when", ["asleep", "before stop", "restart"])
+def test_press_without_tap_is_noticed(desk, when):
+    desk.press()
+    desk.work(1)
+    if when == "before stop":  # система нажатие приняла, а до перехвата оно дойти не успело
+        desk.keyboard.press()
+    if when == "restart":
+        desk.item.stop()
+        desk.keyboard.press()
+        desk.item.start()
+    else:
+        desk.sleep(desk.keyboard.press if when == "asleep" else lambda: None)
+    assert desk.verdict() is True
 
 
-def test_press_right_after_start_does_not_hide_missed_one(quartz, make, keyboard):
-    item = make(lambda _: None, moment=keyboard.moment, since_press=keyboard.since_press)
-    item.start()
-    keyboard.press()
-    quartz.send(raw(DOWN, 0x05))
-    item.stop()
-    keyboard.wait(10)
-    keyboard.press()  # прошло мимо
-    enable = quartz.CGEventTapEnable
+@pytest.mark.parametrize("quiet", [0, 0.5])
+@pytest.mark.parametrize("pressed", [False, True])
+@pytest.mark.parametrize("timer_first", [False, True])
+def test_sleep_soon_after_press_is_treated_as_missed(desk, quiet, pressed, timer_first):
+    """Запомнить счётчик не успели: нажатие во сне от последнего уже не отличить."""
+    desk.press()
+    desk.work(quiet)
+    desk.keyboard.wait(3600, asleep=True)
+    if pressed:
+        desk.keyboard.press()
+    if timer_first:  # таймер сработал раньше, чем пришло уведомление о пробуждении
+        desk.work(1)
+    desk.restart()
+    desk.work(1)
+    assert desk.verdict() is True
+
+
+def test_restart_soon_after_press_is_treated_as_missed(desk):
+    """Счётчик запомнили бы уже после перезапуска, вместе с прошедшим мимо нажатием."""
+    desk.press()
+    desk.item.stop()
+    desk.keyboard.press()
+    desk.item.start()
+    desk.work(2)
+    assert desk.item.missed_press() is True
+
+
+def test_count_is_remembered_once_after_press(desk):
+    """Нажатие, которого перехват не видел, в запомненный счётчик попасть не должно."""
+    desk.press()
+    desk.work(1)
+    reads = desk.keyboard.reads
+    desk.keyboard.press()
+    desk.work(5)
+    assert desk.keyboard.reads == reads == 1
+    desk.sleep()
+    assert desk.verdict() is True
+
+
+def test_count_is_not_read_before_silence(desk):
+    for _ in range(5):
+        desk.press()
+        desk.work(0.5)
+    assert desk.keyboard.reads == 0
+
+
+@pytest.mark.parametrize("fields", [{"user_data": MAGIC}, {"source_pid": 500}, {"repeat": True}])
+def test_printing_moves_remembered_count(desk, fields):
+    """Печать, своя и чужая, может увеличить счётчик: ждать и её конца."""
+    desk.press()
+    desk.work(1)
+    desk.press(**fields)
+    desk.work(0.5)
+    assert desk.keyboard.reads == 1
+    desk.work(0.5)
+    desk.sleep()
+    assert desk.verdict() is False
+
+
+def test_press_before_answer_is_treated_as_missed(desk):
+    desk.press()
+    desk.work(1)
+    desk.sleep()
+    desk.work(0.5)
+    desk.press()
+    assert desk.item.missed_press() is True
+    desk.work(2)  # новое нажатие запомнено, но о прошедшем мимо оно ничего не говорит
+    assert desk.item.missed_press() is True
+
+
+def test_password_typed_before_answer_is_noticed(desk):
+    """В защищённом вводе перехват нажатий не видит, а счётчик растёт."""
+    desk.press()
+    desk.work(1)
+    desk.sleep()
+    desk.keyboard.press()
+    assert desk.verdict() is True
+
+
+def test_two_sleeps_without_presses(desk):
+    desk.press()
+    desk.work(1)
+    for _ in range(2):
+        desk.sleep()
+        assert desk.verdict() is False
+
+
+@pytest.mark.parametrize("missed", [None, "first", "second"])
+def test_second_sleep_before_answer(desk, missed):
+    desk.press()
+    desk.work(1)
+    desk.sleep(desk.keyboard.press if missed == "first" else lambda: None)
+    desk.work(0.5)
+    assert desk.item.missed_press() is None
+    desk.sleep(desk.keyboard.press if missed == "second" else lambda: None)
+    assert desk.verdict() is (missed is not None)
+
+
+def test_no_answer_until_restart_after_second_sleep(desk):
+    """Мак снова уснул и проснулся, а уведомление ещё не пришло: счётчику верить рано."""
+    desk.press()
+    desk.work(1)
+    desk.sleep()
+    desk.keyboard.wait(3600, asleep=True)
+    desk.keyboard.press()
+    desk.keyboard.wait(0.75)
+    assert desk.item.missed_press() is None
+    desk.restart()
+    assert desk.verdict() is True
+
+
+def test_no_answer_while_stopped(desk):
+    desk.press()
+    desk.work(1)
+    desk.sleep()
+    desk.item.stop()
+    desk.work(1)
+    assert desk.item.missed_press() is None
+
+
+@pytest.mark.parametrize(("quiet", "missed"), [(0.5, True), (1, False)])
+def test_tap_disabled_before_count_is_remembered(desk, quiet, missed):
+    """Перехват прервался: запомнить счётчик уже нельзя, а запомненный годится."""
+    desk.press()
+    desk.work(quiet)
+    desk.quartz.callback(None, Quartz.kCGEventTapDisabledByTimeout, None, None)
+    desk.work(1)
+    desk.sleep()
+    desk.work(1)
+    assert desk.item.missed_press() is missed
+
+
+def test_first_start_may_have_missed_press(desk):
+    desk.work(1)
+    assert desk.item.missed_press() is True
+
+
+def test_press_right_after_start_does_not_hide_missed_one(desk):
+    desk.press()
+    desk.work(1)
+    enable = desk.quartz.CGEventTapEnable
 
     def press_at_once(port, on):
         enable(port, on)
-        keyboard.wait(1)
-        keyboard.press()
-        quartz.send(raw(DOWN, 0x05))
+        desk.press()
 
-    quartz.CGEventTapEnable = press_at_once
+    desk.quartz.CGEventTapEnable = press_at_once
+    desk.sleep(desk.keyboard.press)
+    desk.work(2)
+    assert desk.item.missed_press() is True
+
+
+def fail():
+    raise OSError(SECRET)
+
+
+@pytest.mark.parametrize("answer", [lambda: None, lambda: 0, lambda: float("nan"), fail])
+@pytest.mark.parametrize("when", ["always", "before sleep", "after sleep"])
+def test_unknown_count_is_treated_as_missed(quartz, make, caplog, answer, when):
+    keyboard = Keyboard()
+    broken = when != "after sleep"
+    item = make(lambda _: None, moment=keyboard.moment,
+                press_count=lambda: answer() if broken else keyboard.count())
     item.start()
-    assert item.missed_press is True
+    desk = Desk(quartz, item, keyboard)
+    for _ in range(3):
+        desk.press()
+        desk.work(1)
+    broken = when != "before sleep"
+    desk.sleep()
+    assert desk.verdict() is True
+    assert len(caplog.records) == 1  # повторы выдали бы ритм набора
+    assert SECRET not in caplog.text
 
 
-@pytest.mark.parametrize("answer", [None, float("nan"), -1.0])
-def test_unknown_last_press_is_treated_as_missed(quartz, make, keyboard, answer):
-    item = make(lambda _: None, moment=keyboard.moment, since_press=lambda: answer)
-    item.start()
-    quartz.send(raw(DOWN, 0x05))
-    item.stop()
-    item.start()
-    assert item.missed_press is True
-
-
-def test_last_press_error_is_logged_without_text(quartz, make, keyboard, caplog):
-    def fail():
-        raise OSError(SECRET)
-
-    item = make(lambda _: None, moment=keyboard.moment, since_press=fail)
-    item.start()
-    quartz.send(raw(DOWN, 0x05))
-    item.stop()
-    assert item.start() is True
-    assert item.missed_press is True
-    assert "OSError" in caplog.text and SECRET not in caplog.text
-
-
-def test_last_press_is_asked_from_keyboard(monkeypatch):
-    """Состояние HID: наши собственные нажатия уходят мимо клавиатуры и ответ не меняют."""
+def test_count_is_asked_from_keyboard(monkeypatch):
     asked = []
-    monkeypatch.setattr(Quartz, "CGEventSourceSecondsSinceLastEventType",
-                        lambda *args: asked.append(args) or 1.5)
-    assert tap.seconds_since_press() == 1.5
+    monkeypatch.setattr(Quartz, "CGEventSourceCounterForEventType",
+                        lambda *args: asked.append(args) or 15)
+    assert tap.press_count() == 15
     assert asked == [(Quartz.kCGEventSourceStateHIDSystemState, Quartz.kCGEventKeyDown)]
 
 
