@@ -1,6 +1,8 @@
 import configparser
 from pathlib import Path
 
+import pytest
+
 from switcher.ui.linux.autostart import AUTOSTART_ID, is_enabled, set_enabled
 
 INSTALLED = Path(__file__).resolve().parents[2] / "install" / f"{AUTOSTART_ID}.desktop"
@@ -14,6 +16,14 @@ def _file(home):
 
 def test_id_matches_installed_desktop_name():
     assert AUTOSTART_ID == "net.local.switcher-tray"
+
+
+def test_id_matches_window_desktop_name():
+    """По имени .desktop Plasma находит значок окна, поэтому имена обязаны совпадать."""
+    pytest.importorskip("PyQt6.QtWidgets")
+    from switcher.ui.app import DESKTOP_ID
+
+    assert DESKTOP_ID == AUTOSTART_ID
 
 
 def test_enable_creates_desktop_file(tmp_path):
