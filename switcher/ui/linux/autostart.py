@@ -59,3 +59,17 @@ def set_enabled(enabled: bool, home: Path, exec_line: str) -> None:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+
+
+class DesktopAutostart:
+    """Autostart для окон и трея: файл автозапуска в домашнем каталоге home."""
+
+    def __init__(self, home: Path, exec_line: str) -> None:
+        self._home = home
+        self._exec_line = exec_line
+
+    def is_enabled(self) -> bool:
+        return is_enabled(self._home)
+
+    def set_enabled(self, enabled: bool) -> None:
+        set_enabled(enabled, self._home, self._exec_line)

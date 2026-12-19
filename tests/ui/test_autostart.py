@@ -1,7 +1,7 @@
 import configparser
 from pathlib import Path
 
-from switcher.ui.autostart import AUTOSTART_ID, is_enabled, set_enabled
+from switcher.ui.linux.autostart import AUTOSTART_ID, is_enabled, set_enabled
 
 INSTALLED = Path(__file__).resolve().parents[2] / "install" / f"{AUTOSTART_ID}.desktop"
 

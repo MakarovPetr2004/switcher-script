@@ -1,15 +1,18 @@
+import gc
 import os
 import subprocess
 import sys
 import tempfile
 import tomllib
+import weakref
 from pathlib import Path
 
 import pytest
 
 pytest.importorskip("PyQt6")
 
-from PyQt6.QtCore import QLockFile, Qt  # noqa: E402
+from PyQt6.QtCore import QLockFile, Qt, QTimer  # noqa: E402
+from PyQt6.QtGui import QColor, QIcon, QPixmap  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import QInputDialog, QMessageBox  # noqa: E402
 
@@ -18,10 +21,10 @@ from switcher.core.program_exceptions import ProgramExceptions  # noqa: E402
 from switcher.core.store import ExceptionStore  # noqa: E402
 from switcher.ui import app as tray_app  # noqa: E402
 from switcher.ui.app_picker import AppPicker  # noqa: E402
-from switcher.ui.autostart import is_enabled  # noqa: E402
 from switcher.ui.control import State  # noqa: E402
 from switcher.ui.exceptions_window import ExceptionsWindow  # noqa: E402
 from switcher.ui.icon import render_icon  # noqa: E402
+from switcher.ui.linux.autostart import DesktopAutostart, is_enabled  # noqa: E402
 from switcher.ui.linux.catalog import AppEntry, installed_apps  # noqa: E402
 from switcher.ui.settings_window import SettingsWindow  # noqa: E402
 from switcher.ui.tray import Tray  # noqa: E402
@@ -92,7 +95,7 @@ def test_version_matches_pyproject():
 
 def test_settings_auto_toggle_calls_set_auto(qapp, tmp_path):
     control = FakeControl()
-    window = SettingsWindow(control, tmp_path, EXEC, open_exceptions=lambda: None)
+    window = SettingsWindow(control, DesktopAutostart(tmp_path, EXEC), open_exceptions=lambda: None)
     window.refresh()
     assert window.auto_box.isChecked()
     window.auto_box.click()
@@ -103,7 +106,7 @@ def test_settings_auto_toggle_calls_set_auto(qapp, tmp_path):
 
 def test_settings_follows_subscribe_without_calling_back(qapp, tmp_path):
     control = FakeControl()
-    window = SettingsWindow(control, tmp_path, EXEC, open_exceptions=lambda: None)
+    window = SettingsWindow(control, DesktopAutostart(tmp_path, EXEC), open_exceptions=lambda: None)
     control.push(State(available=True, auto=False, single_shift=True, layout="ru"))
     assert not window.auto_box.isChecked()
     assert window.single_shift_box.isChecked()
@@ -112,7 +115,7 @@ def test_settings_follows_subscribe_without_calling_back(qapp, tmp_path):
 
 def test_settings_unavailable_disables_toggles(qapp, tmp_path):
     control = FakeControl(State(available=False, auto=False, single_shift=False, layout=""))
-    window = SettingsWindow(control, tmp_path, EXEC, open_exceptions=lambda: None)
+    window = SettingsWindow(control, DesktopAutostart(tmp_path, EXEC), open_exceptions=lambda: None)
     window.show()
     try:
         assert control.state_calls >= 1  # R11: состояние перечитывается при показе
@@ -127,9 +130,62 @@ def test_settings_unavailable_disables_toggles(qapp, tmp_path):
         window.close()
 
 
+def test_settings_shows_reason_instead_of_service_down(qapp, tmp_path):
+    down = State(available=False, auto=False, single_shift=False, layout="",
+                 reason="Нет раскладки «Русская»")
+    control = FakeControl(down)
+    window = SettingsWindow(control, DesktopAutostart(tmp_path, EXEC), open_exceptions=lambda: None)
+    window.refresh()
+    assert window.down_label.text() == "Нет раскладки «Русская»"
+    assert not window.down_label.isHidden()
+    # причина ушла, а служба всё ещё не работает — прежняя надпись возвращается
+    control.push(State(available=False, auto=False, single_shift=False, layout=""))
+    assert window.down_label.text() == "Служба не работает"
+
+
+class FakeAutostart:
+    """Autostart в памяти; failing — система отказала."""
+
+    def __init__(self, failing=False):
+        self.enabled = False
+        self.failing = failing
+
+    def is_enabled(self):
+        return self.enabled
+
+    def set_enabled(self, enabled):
+        if self.failing:
+            raise OSError("отказано")
+        self.enabled = enabled
+
+
+def test_autostart_adapter_is_used_by_window_and_tray(qapp, tmp_path):
+    control, autostart = FakeControl(), FakeAutostart()
+    window = SettingsWindow(control, autostart, open_exceptions=lambda: None)
+    tray = Tray(control, window, window, autostart)
+    window.autostart_box.click()
+    assert autostart.enabled
+    tray.contextMenu().aboutToShow.emit()
+    assert tray.autostart_action.isChecked()
+    tray.autostart_action.trigger()
+    assert not autostart.enabled
+
+
+def test_autostart_error_is_shown_and_mark_returns(qapp, errors):
+    control, autostart = FakeControl(), FakeAutostart(failing=True)
+    window = SettingsWindow(control, autostart, open_exceptions=lambda: None)
+    tray = Tray(control, window, window, autostart)
+    window.autostart_box.click()
+    tray.autostart_action.trigger()
+    assert len(errors) == 2
+    assert not window.autostart_box.isChecked()
+    assert not tray.autostart_action.isChecked()
+
+
 def test_settings_texts_version_and_buttons(qapp, tmp_path):
     opened = []
-    window = SettingsWindow(FakeControl(), tmp_path, EXEC, open_exceptions=lambda: opened.append(1))
+    window = SettingsWindow(FakeControl(), DesktopAutostart(tmp_path, EXEC),
+                            open_exceptions=lambda: opened.append(1))
     assert window.windowTitle() == "MSwitcher"
     assert window.auto_box.text() == "Автопереключение"
     assert window.single_shift_box.text() == "Single Shift"
@@ -150,7 +206,7 @@ def test_settings_texts_version_and_buttons(qapp, tmp_path):
 
 
 def test_settings_toggles_are_round(qapp, tmp_path):
-    window = SettingsWindow(FakeControl(), tmp_path, EXEC, open_exceptions=lambda: None)
+    window = SettingsWindow(FakeControl(), DesktopAutostart(tmp_path, EXEC), open_exceptions=lambda: None)
     assert [type(b).__name__ for b in (window.auto_box, window.single_shift_box,
                                        window.autostart_box)] == ["RoundToggle"] * 3
     assert window.autostart_box.text() == "Автозапуск"
@@ -158,7 +214,7 @@ def test_settings_toggles_are_round(qapp, tmp_path):
 
 def test_settings_unavailable_click_does_not_call_control(qapp, tmp_path):  # Review Focus 1
     control = FakeControl(State(available=False, auto=False, single_shift=False, layout=""))
-    window = SettingsWindow(control, tmp_path, EXEC, open_exceptions=lambda: None)
+    window = SettingsWindow(control, DesktopAutostart(tmp_path, EXEC), open_exceptions=lambda: None)
     window.show()
     try:
         QTest.mouseClick(window.auto_box, Qt.MouseButton.LeftButton)
@@ -170,7 +226,7 @@ def test_settings_unavailable_click_does_not_call_control(qapp, tmp_path):  # Re
 
 
 def test_settings_first_show_has_no_animation(qapp, tmp_path):  # Review Focus 3
-    window = SettingsWindow(FakeControl(), tmp_path, EXEC, open_exceptions=lambda: None)
+    window = SettingsWindow(FakeControl(), DesktopAutostart(tmp_path, EXEC), open_exceptions=lambda: None)
     window.show()
     try:
         assert window.auto_box.isChecked() and window.auto_box.progress() == 1.0
@@ -179,7 +235,7 @@ def test_settings_first_show_has_no_animation(qapp, tmp_path):  # Review Focus 3
 
 
 def test_settings_autostart_checkbox(qapp, tmp_path):
-    window = SettingsWindow(FakeControl(), tmp_path, EXEC, open_exceptions=lambda: None)
+    window = SettingsWindow(FakeControl(), DesktopAutostart(tmp_path, EXEC), open_exceptions=lambda: None)
     window.refresh()
     assert not window.autostart_box.isChecked()
     window.autostart_box.click()
@@ -378,12 +434,46 @@ def test_app_picker_header_is_not_a_result(qapp):
     assert picker.selected() is None
 
 
+def _red_icon(name):
+    pixmap = QPixmap(22, 22)
+    pixmap.fill(QColor("red"))
+    return QIcon(pixmap)
+
+
+def test_icon_source_is_injected_into_list_and_picker(qapp, tmp_path, monkeypatch):
+    """Имя иконки у каждой платформы своё: рисует его переданная функция."""
+    (tmp_path / "apps.toml").write_text('[apps]\n"foot" = "terminal"\n', encoding="utf-8")
+    names = []
+
+    def icon(name):
+        names.append(name)
+        return _red_icon(name)
+
+    apps = [AppEntry("Foot", "foot-icon", "foot", True), AppEntry("Kate", "kate-icon", "kate", False)]
+    window = ExceptionsWindow(FakeControl(), ProgramExceptions(tmp_path / "apps.toml"),
+                              ExceptionStore(tmp_path / "exceptions.txt"), lambda: apps, icon)
+    window.refresh()
+    assert "foot-icon" in names
+    shown = []
+
+    def accept(picker):
+        _select(picker.list, "Kate")
+        shown.append(_image(picker.list.currentItem().icon()))
+        picker.accept()
+        return AppPicker.DialogCode.Accepted
+
+    monkeypatch.setattr(AppPicker, "exec", accept)
+    assert window._pick_program() == ("kate", False)
+    assert "kate-icon" in names
+    assert shown == [_image(_red_icon(""))]
+
+
 # --- трей ---
 
 def _tray(control, tmp_path):
-    settings = SettingsWindow(control, tmp_path, EXEC, open_exceptions=lambda: None)
+    settings = SettingsWindow(control, DesktopAutostart(tmp_path, EXEC), open_exceptions=lambda: None)
     exceptions, _, _ = _exceptions_window(tmp_path, control)
-    return Tray(control, settings, exceptions, tmp_path, EXEC), settings, exceptions
+    return Tray(control, settings, exceptions, DesktopAutostart(tmp_path, EXEC)), settings, exceptions
 
 
 def test_tray_menu_and_icon_follow_state(qapp, tmp_path):
@@ -400,6 +490,15 @@ def test_tray_menu_and_icon_follow_state(qapp, tmp_path):
 def test_tray_tooltip_uses_app_name(qapp, tmp_path):
     tray, _, _ = _tray(FakeControl(), tmp_path)
     assert tray.toolTip() == "MSwitcher: Автопереключение включено"
+
+
+def test_tray_tooltip_when_unavailable(qapp, tmp_path):
+    control = FakeControl(State(available=False, auto=False, single_shift=False, layout=""))
+    tray, _, _ = _tray(control, tmp_path)
+    assert tray.toolTip() == "MSwitcher: Служба не работает"
+    control.push(State(available=False, auto=False, single_shift=False, layout="",
+                       reason="Нет раскладки «Русская»"))
+    assert tray.toolTip() == "MSwitcher: Нет раскладки «Русская»"
 
 
 def test_tray_menu_rereads_state_and_autostart(qapp, tmp_path):
@@ -439,6 +538,88 @@ def test_second_instance_exits_without_tray(qapp, tmp_path, monkeypatch):
     finally:
         held.unlock()
     assert created == []
+
+
+def test_run_does_not_build_when_lock_is_busy(qapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)  # вернуть после теста
+    built = []
+    held = QLockFile(str(tmp_path / "switcher-tray.lock"))
+    held.setStaleLockTime(0)
+    assert held.tryLock(0)
+    try:
+        assert tray_app.run(built.append) == 0
+    finally:
+        held.unlock()
+    assert built == []
+
+
+def test_run_keeps_build_result_alive_during_loop(qapp, tmp_path, monkeypatch):
+    """Родителя у трея и окон нет: без ссылки их соберёт GC, пока крутится цикл."""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)  # вернуть после теста
+
+    class Built:
+        pass
+
+    refs, alive = [], []
+
+    def check():
+        gc.collect()
+        alive.append(refs[0]() is not None)
+        qapp.quit()
+
+    def build(app):
+        assert app is qapp
+        built = Built()
+        refs.append(weakref.ref(built))
+        QTimer.singleShot(0, check)
+        return built
+
+    assert tray_app.run(build) == 0
+    assert alive == [True]
+    lock = QLockFile(str(tmp_path / "switcher-tray.lock"))
+    assert lock.tryLock(0)  # после цикла lock отпущен
+    lock.unlock()
+
+
+def test_main_builds_linux_tray(qapp, tmp_path, monkeypatch):
+    """Сборка для Linux целиком, но с Control в памяти вместо шины."""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)  # вернуть после теста
+    monkeypatch.setattr("switcher.ui.linux.dbus_control.DbusControl", FakeControl)
+    trays, menus = [], []
+
+    class SpyTray(Tray):
+        def __init__(self, *args, **kw):
+            super().__init__(*args, **kw)
+            trays.append(weakref.ref(self))
+            QTimer.singleShot(0, check)
+
+    def check():
+        gc.collect()
+        tray = trays[0]()
+        if tray is not None:
+            menus.append([a.text() for a in tray.contextMenu().actions() if not a.isSeparator()])
+            tray.autostart_action.trigger()
+        qapp.quit()
+
+    monkeypatch.setattr(tray_app, "Tray", SpyTray)
+    assert tray_app.main() == 0
+    assert menus == [["Настройки", "Исключения", "Автозапуск", "Выйти"]]
+    desktop = tmp_path / ".config/autostart/net.local.switcher-tray.desktop"
+    assert f"Exec={EXEC}\n" in desktop.read_text(encoding="utf-8")
+
+
+def test_linux_tray_adapters_do_not_load_input_or_dbus_fast():
+    """Адаптеры main() импортирует внутри: проверка модуля app их уже не видит."""
+    code = ("import sys; import switcher.ui.linux.autostart, switcher.ui.linux.catalog, "
+            "switcher.ui.linux.dbus_control; "
+            "print(sorted(m for m in ('evdev', 'dbus_fast') if m in sys.modules))")
+    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True,
+                         text=True, timeout=10, check=True)
+    assert out.stdout.strip() == "[]"
 
 
 def test_tray_app_does_not_load_input_or_dbus_fast():
@@ -481,7 +662,7 @@ def test_pick_program_with_unreadable_apps_gets_empty_exclusions(qapp, tmp_path,
     class Picker:
         DialogCode = AppPicker.DialogCode
 
-        def __init__(self, control, apps, excluded, parent):
+        def __init__(self, control, apps, excluded, parent, icon):
             seen.append(excluded)
 
         def exec(self):

@@ -2,20 +2,11 @@
 
 import configparser
 from collections.abc import Sequence
-from dataclasses import dataclass, field
 from pathlib import Path
 
+from switcher.ui.catalog import AppEntry, entry_for_class  # noqa: F401 — реэкспорт
+
 _SECTION = "Desktop Entry"
-
-
-@dataclass(frozen=True)
-class AppEntry:
-    name: str
-    icon: str
-    app_class: str  # StartupWMClass, иначе имя файла без .desktop
-    terminal: bool  # Categories содержит TerminalEmulator
-    # имя файла без .desktop: entry_for_class ищет и по нему; в сравнении не участвует
-    desktop_id: str = field(default="", compare=False, repr=False)
 
 
 def _default_dirs() -> list[Path]:
@@ -72,15 +63,3 @@ def installed_apps(dirs: Sequence[Path] | None = None) -> list[AppEntry]:
         for app in _read_dir(Path(directory)):
             seen.setdefault(app.app_class.casefold(), app)
     return sorted(seen.values(), key=lambda a: (a.name.casefold(), a.app_class))
-
-
-def entry_for_class(app_class: str, apps: list[AppEntry]) -> AppEntry | None:
-    """Запись по классу окна, без учёта регистра; не нашлось — по имени .desktop-файла."""
-    key = app_class.casefold()
-    if not key:
-        return None
-    for attr in ("app_class", "desktop_id"):
-        for app in apps:
-            if getattr(app, attr).casefold() == key:
-                return app
-    return None

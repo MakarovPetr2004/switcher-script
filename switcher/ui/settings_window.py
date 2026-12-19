@@ -1,7 +1,6 @@
 """Окно «Настройки»: автопереключение, Single Shift, автозапуск, версия."""
 
 from collections.abc import Callable
-from pathlib import Path
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
@@ -10,8 +9,8 @@ from PyQt6.QtWidgets import (
 
 import switcher
 from switcher import APP_NAME
-from switcher.ui import autostart
-from switcher.ui.control import Control, State
+from switcher.ui.control import SERVICE_DOWN, Control, State
+from switcher.ui.platform import Autostart
 from switcher.ui.theme import LINE
 from switcher.ui.widgets import RoundToggle
 
@@ -23,12 +22,11 @@ HEADER_HEIGHT = 130
 class SettingsWindow(QWidget):
     """Переключатели шлют команды демону; отметки ставит только состояние из Control."""
 
-    def __init__(self, control: Control, home: Path, exec_line: str,
+    def __init__(self, control: Control, autostart: Autostart,
                  open_exceptions: Callable[[], None], parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._control = control
-        self._home = home
-        self._exec_line = exec_line
+        self._autostart = autostart
         self.setWindowTitle(TITLE)
         self.setFixedWidth(WIDTH)
 
@@ -36,7 +34,7 @@ class SettingsWindow(QWidget):
         self.header_label.setObjectName("header")
         self.header_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.header_label.setFixedHeight(HEADER_HEIGHT)
-        self.down_label = QLabel("Служба не работает")
+        self.down_label = QLabel(SERVICE_DOWN)
         self.down_label.setObjectName("danger")
         self.down_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.down_label.setContentsMargins(0, 18, 0, 0)
@@ -95,7 +93,7 @@ class SettingsWindow(QWidget):
     def refresh(self) -> None:
         """Перечитать состояние демона и автозапуск (R11: при показе окна)."""
         self._apply(self._control.state())
-        self.autostart_box.setChecked(autostart.is_enabled(self._home))
+        self.autostart_box.setChecked(self._autostart.is_enabled())
 
     def showEvent(self, event) -> None:
         self.refresh()
@@ -105,6 +103,7 @@ class SettingsWindow(QWidget):
         super().showEvent(event)
 
     def _apply(self, state: State) -> None:
+        self.down_label.setText(state.reason or SERVICE_DOWN)
         self.down_label.setHidden(state.available)
         for box, checked in ((self.auto_box, state.auto),
                              (self.single_shift_box, state.single_shift)):
@@ -113,7 +112,7 @@ class SettingsWindow(QWidget):
 
     def _set_autostart(self, enabled: bool) -> None:
         try:
-            autostart.set_enabled(enabled, self._home, self._exec_line)
+            self._autostart.set_enabled(enabled)
         except OSError as exc:
             QMessageBox.warning(self, TITLE, f"Не удалось изменить автозапуск: {exc}")
-        self.autostart_box.setChecked(autostart.is_enabled(self._home))
+        self.autostart_box.setChecked(self._autostart.is_enabled())

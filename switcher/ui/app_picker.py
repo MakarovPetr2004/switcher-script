@@ -1,6 +1,6 @@
 """Выбор программы для исключения: открытые окна, затем установленные программы."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from PyQt6.QtCore import Qt
@@ -9,8 +9,8 @@ from PyQt6.QtWidgets import (
     QDialog, QDialogButtonBox, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout, QWidget,
 )
 
+from switcher.ui.catalog import AppEntry, entry_for_class
 from switcher.ui.control import Control
-from switcher.ui.linux.catalog import AppEntry, entry_for_class
 
 _RESULT = Qt.ItemDataRole.UserRole  # (класс окна, terminal); у заголовков — None
 
@@ -38,8 +38,10 @@ class AppPicker(QDialog):
     """Результат — selected(): (app_class, terminal) или None."""
 
     def __init__(self, control: Control, apps: list[AppEntry], excluded: Sequence[str],
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None,
+                 icon: Callable[[str], QIcon] = app_icon) -> None:
         super().__init__(parent)
+        self._icon = icon
         self.setWindowTitle("Добавить программу")
         self.resize(420, 480)
         self._selected: tuple[str, bool] | None = None
@@ -94,7 +96,7 @@ class AppPicker(QDialog):
         header.setFont(font)
         self.list.addItem(header)
         for app_class, terminal, name, icon in rows:
-            item = QListWidgetItem(app_icon(icon), name)
+            item = QListWidgetItem(self._icon(icon), name)
             item.setToolTip(app_class)
             item.setData(_RESULT, (app_class, terminal))
             self.list.addItem(item)

@@ -1,6 +1,8 @@
 """Общие модули не тянут платформенный код на уровне модуля."""
 
 import ast
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -46,6 +48,20 @@ def platform_imports() -> list[str]:
     return found
 
 
-@pytest.mark.xfail(strict=True, reason="ui/app.py, app_picker.py, exceptions_window.py; метку снимает Task 10")
 def test_shared_modules_do_not_import_platform_code():
     assert platform_imports() == []
+
+
+def test_shared_ui_modules_import_without_platform_packages():
+    """В сборке macOS нет switcher.linux и switcher.ui.linux, а evdev и dbus_fast не ставятся."""
+    pytest.importorskip("PyQt6")
+    modules = [f"switcher.ui.{path.stem}" for path in sorted((ROOT / "switcher" / "ui").glob("*.py"))
+               if path.stem != "__init__"]
+    assert "switcher.ui.app" in modules
+    absent = ["evdev", "dbus_fast", "PyQt6.QtDBus", *PLATFORM]
+    code = ("import importlib, sys\n"
+            f"sys.modules.update(dict.fromkeys({absent!r}))\n"  # None — импорт падает
+            f"for name in {modules!r}: importlib.import_module(name)\n")
+    result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True,
+                            text=True, timeout=30)
+    assert result.returncode == 0, result.stderr

@@ -71,7 +71,7 @@ def test_toggle_desktop_removed():
 
 def test_tray_desktop_matches_app():
     pytest.importorskip("PyQt6")
-    from switcher.ui.autostart import AUTOSTART_ID
+    from switcher.ui.linux.autostart import AUTOSTART_ID
     from switcher.ui.app import EXEC_LINE
     path = INSTALL / f"{AUTOSTART_ID}.desktop"
     lines = path.read_text().splitlines()

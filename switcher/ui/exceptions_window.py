@@ -3,7 +3,7 @@
 from collections.abc import Callable
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QPalette
+from PyQt6.QtGui import QColor, QIcon, QPalette
 from PyQt6.QtWidgets import (
     QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget,
@@ -13,8 +13,8 @@ from switcher import APP_NAME
 from switcher.core.program_exceptions import ProgramExceptions
 from switcher.core.store import ExceptionStore
 from switcher.ui.app_picker import AppPicker, app_icon
+from switcher.ui.catalog import AppEntry, entry_for_class
 from switcher.ui.control import Control
-from switcher.ui.linux.catalog import AppEntry, entry_for_class, installed_apps
 from switcher.ui.theme import SURFACE
 from switcher.ui.widgets import SegmentedControl
 
@@ -57,13 +57,15 @@ class ExceptionsWindow(QWidget):
     """Правки сразу пишутся в файлы; ошибка записи — сообщение, окно не падает (R7)."""
 
     def __init__(self, control: Control, programs: ProgramExceptions, words: ExceptionStore,
-                 apps: Callable[[], list[AppEntry]] = installed_apps,
+                 apps: Callable[[], list[AppEntry]],
+                 icon: Callable[[str], QIcon] = app_icon,
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._control = control
         self._programs = programs
         self._words = words
         self._load_apps = apps
+        self._icon = icon
         self._apps: list[AppEntry] = []
         self.setWindowTitle(TITLE)
         self.resize(480, 520)
@@ -134,7 +136,7 @@ class ExceptionsWindow(QWidget):
             name = entry.name if entry else program.app_class
             if program.builtin:
                 name += " (по умолчанию)"
-            item = QListWidgetItem(app_icon(entry.icon if entry else ""), name)
+            item = QListWidgetItem(self._icon(entry.icon if entry else ""), name)
             item.setToolTip(program.app_class)
             item.setData(_CLASS, program.app_class)
             self.programs_list.addItem(item)
@@ -165,7 +167,7 @@ class ExceptionsWindow(QWidget):
             excluded = [program.app_class for program in self._programs.list()]
         except (ValueError, OSError):  # ошибку уже показывает error_label
             excluded = []
-        picker = AppPicker(self._control, self._apps, excluded, self)
+        picker = AppPicker(self._control, self._apps, excluded, self, self._icon)
         if picker.exec() != AppPicker.DialogCode.Accepted:
             return None
         return picker.selected()

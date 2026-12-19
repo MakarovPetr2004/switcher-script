@@ -5,6 +5,9 @@ from dataclasses import dataclass
 from typing import Protocol
 
 
+SERVICE_DOWN = "Служба не работает"  # надпись при available=False, если причина не названа
+
+
 @dataclass(frozen=True)
 class State:
     """Что показывает трей. available=False — демон недоступен, auto/single_shift не значимы."""
@@ -13,6 +16,7 @@ class State:
     auto: bool
     single_shift: bool
     layout: str  # "us", "ru" или "" — раскладка неизвестна
+    reason: str = ""  # почему available=False; показывается вместо SERVICE_DOWN
 
 
 class Control(Protocol):
