@@ -8,7 +8,7 @@ from switcher.core.events import Act, Click, FocusChanged, Key, LayoutChanged
 from switcher.core.rules import DEFAULT_APPS, DEFAULT_PREFIXES, AppRules
 from switcher.core.store import ExceptionStore, StateStore
 from switcher.macos.pump import MAX_AGE, Pump
-from switcher.macos.tap import TapLost
+from switcher.macos.tap import Press, TapLost
 
 GHBDTN = [f"Key{c}" for c in "GHBDTN"]
 APP = FocusChanged("org.telegram.desktop")
@@ -34,6 +34,8 @@ class World:
         self.selection_calls = 0
         self.sets = []
         self.replaces = 0
+        self.erased = []
+        self.printed = []
         self.edits = []  # окна правки, которые сообщит отправитель печати
         self.on_replace = lambda: None
         self.handled = []
@@ -64,6 +66,8 @@ class World:
     # Emitter
     def replace(self, n, strokes, *, before=()):
         self.replaces += 1
+        self.erased.append(n)
+        self.printed.append(tuple(strokes))
         for window in self.edits:
             self.pump.edited(*window)
         self.on_replace()
@@ -83,6 +87,12 @@ class World:
 
     def key(self, code, act=Act.DOWN, t=None):
         self.pump.put(Key(code, act, self.now if t is None else t))
+
+    def hit(self, *codes, held=(), act=Act.DOWN):
+        """Нажатие с клавиатуры: вместе с ним известно, какие модификаторы зажаты."""
+        for code in codes:
+            self.pump.put(Press(Key(code, act, self.now), frozenset(held)))
+            self.key(code, Act.UP)
 
     def press(self, *codes):
         for code in codes:
@@ -418,6 +428,128 @@ def test_third_layout_left_before_first_drain(tmp_path, caplog):
     assert caplog.text == ""
 
 
+# --- модификаторы, о которых движок не знает
+
+
+def lose_tap(world):
+    world.pump.put(TapLost())
+
+
+def change_focus(world):
+    world.pump.focus(APP)
+
+
+def visit_password_field(world):
+    world.secure = True
+    world.pump.drain()
+    world.secure = False
+
+
+@pytest.mark.parametrize("reset", [lose_tap, change_focus, visit_password_field])
+@pytest.mark.parametrize("modifier", ["MetaLeft", "MetaRight", "ControlLeft", "AltRight"])
+def test_combo_after_reset_is_not_typing(world, reset, modifier):
+    """Cmd зажат, сброс, V, Cmd отпущен: V — не буква слова, лишний символ не стирать."""
+    world.key(modifier)
+    world.pump.drain()
+    reset(world)
+    world.hit("KeyV", held=[modifier])
+    world.key(modifier, Act.UP)
+    world.hit(*GHBDTN)
+    world.pump.drain()
+    world.tap_shift()
+    world.tap_shift()
+    assert world.erased == [6]
+
+
+def test_lost_modifier_release_is_restored(world):
+    """Отпускание Cmd потерялось: без сверки весь набор считался бы комбинациями."""
+    world.key("MetaLeft")
+    world.hit(*GHBDTN, "Space")
+    world.pump.drain()
+    assert world.erased == [6]
+
+
+@pytest.mark.parametrize("act", [Act.DOWN, Act.REPEAT])
+def test_shift_held_through_reset_is_restored(world, act):
+    world.key("ShiftLeft")
+    world.pump.put(TapLost())
+    world.hit("KeyG", held=["ShiftLeft"], act=act)
+    world.now += 0.05
+    world.key("ShiftLeft", Act.UP)
+    world.pump.drain()
+    assert world.sets == []  # это не тап
+    world.hit(*GHBDTN[1:], "Space")
+    world.pump.drain()
+    assert [stroke.shift for stroke in world.printed[0][:6]] == [True] + [False] * 5
+
+
+def test_lost_shift_release_is_not_a_tap(world):
+    world.key("ShiftLeft")
+    world.now += 0.05
+    world.hit("KeyG")
+    world.pump.drain()
+    assert world.sets == []
+    world.hit(*GHBDTN[1:], "Space")
+    world.pump.drain()
+    assert not any(stroke.shift for stroke in world.printed[0])
+
+
+def test_restored_shift_does_not_finish_double_tap(world):
+    """Первый тап был, второе нажатие Shift потерялось, а с ним набрана буква."""
+    world.tap_shift()
+    sets = list(world.sets)
+    world.now += 0.05
+    world.hit("KeyG", held=["ShiftLeft"], act=Act.REPEAT)
+    world.key("ShiftLeft", Act.UP)
+    world.pump.drain()
+    assert world.sets == sets
+
+
+def test_known_modifiers_are_not_repeated(world):
+    world.key("ShiftLeft")
+    world.hit("KeyG", "KeyH", held=["ShiftLeft"])
+    world.key("ShiftLeft", Act.UP)
+    world.hit("KeyB")
+    world.pump.drain()
+    assert [e.act for e in world.handled if e.code == "ShiftLeft"] == [Act.DOWN, Act.UP]
+
+
+def test_foreign_key_does_not_touch_modifiers(world):
+    world.key("ShiftLeft")
+    world.key("Unidentified")
+    world.pump.drain()
+    assert world.handled == [Key("ShiftLeft", Act.DOWN, 10.0), Key("Unidentified", Act.DOWN, 10.0)]
+
+
+def test_press_waiting_in_queue_blocks_fix(world):
+    world.hit(*GHBDTN, "Space", "KeyH")
+    world.pump.drain()
+    assert world.replaces == 0
+
+
+def test_press_during_edit_loses_position(world):
+    world.pump.edited(10.0, 10.1)
+    world.hit(*GHBDTN)
+    world.now = 10.2
+    world.hit("Space")
+    world.pump.drain()
+    assert world.replaces == 0
+
+
+def test_double_tap_works_after_lost_shift_release(world):
+    world.key("ShiftLeft")
+    world.pump.drain()
+    world.secure = True
+    world.key("ShiftLeft", Act.UP)
+    world.pump.drain()
+    world.secure = False
+    world.hit(*GHBDTN)
+    world.pump.drain()
+    world.tap_shift()
+    world.tap_shift()
+    assert world.erased == [6]
+
+
 # --- потери и ошибки
 
 
@@ -530,3 +662,23 @@ def test_selection_is_not_touched_in_suspension(world):
     world.tap_shift()
     world.tap_shift()
     assert world.selection_calls == 1
+
+
+def test_error_inside_edit_loses_position(world, caplog):
+    """Сколько успело стереться, неизвестно: повтор по старому слову стёр бы чужое."""
+    def fail():
+        world.on_replace = lambda: None
+        raise RuntimeError(SECRET)
+
+    world.on_replace = fail
+    world.press(*GHBDTN, "Space")
+    world.pump.drain()
+    world.tap_shift()
+    world.tap_shift()
+    assert world.replaces == 1
+    assert len(caplog.records) == 1 and "RuntimeError" in caplog.text
+    assert SECRET not in caplog.text
+    world.change_layout("us")
+    world.press("Space", *GHBDTN, "Space")
+    world.pump.drain()
+    assert world.replaces == 2

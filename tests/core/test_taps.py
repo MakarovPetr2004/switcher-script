@@ -88,6 +88,25 @@ def test_reset_drops_pending_tap():
     assert td.feed(u("ShiftLeft", 0.25)) == "single"
 
 
+def test_reset_forgets_lost_shift_release():
+    td = TapDetector()
+    td.feed(d("ShiftLeft", 0))
+    td.reset()  # отпускание Shift потерялось
+    events = [d("ShiftLeft", 1.0), u("ShiftLeft", 1.05), d("ShiftLeft", 1.1), u("ShiftLeft", 1.15)]
+    assert [td.feed(e) for e in events] == [None, "single", None, "double"]
+
+
+def test_shift_held_through_reset_is_not_tap():
+    td = TapDetector()
+    td.feed(d("ShiftLeft", 0))
+    td.reset()
+    assert td.feed(Key("ShiftLeft", Act.REPEAT, 0.05)) is None
+    assert td.feed(u("ShiftLeft", 0.1)) is None
+    # и первым тапом двойного это отпускание не считается
+    td.feed(d("ShiftLeft", 0.2))
+    assert td.feed(u("ShiftLeft", 0.25)) == "single"
+
+
 def test_reset_drops_candidate_and_held_keys():
     td = TapDetector()
     td.feed(d("KeyA", 0))

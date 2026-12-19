@@ -18,8 +18,13 @@ class TapDetector:
         self._last_tap_up: float | None = None
 
     def reset(self) -> None:
-        """Забыть незавершённый тап, ожидание второго тапа и зажатые клавиши (смена окна)."""
+        """Забыть незавершённый тап, ожидание второго тапа и зажатые клавиши (смена окна).
+
+        Shift тоже: его отпускание могло потеряться, а если он ещё зажат, отпускание без
+        нажатия тапом не считается.
+        """
         self._held.clear()
+        self._shift_down = False
         self._candidate = False
         self._follows_tap = False
         self._last_tap_up = None

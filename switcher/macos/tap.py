@@ -4,6 +4,7 @@
 в лог попадают лишь тип и стек ошибки.
 """
 
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -15,6 +16,8 @@ import Quartz
 from switcher.core.events import Act, Click, Key
 from switcher.core.guard import log_failure
 from switcher.macos.codes import UNIDENTIFIED, code_for
+
+log = logging.getLogger("switcher")
 
 MAGIC = 0x4D535750  # метка своих событий (kCGEventSourceUserData), "MSWP"
 
@@ -31,6 +34,13 @@ _MODIFIER_BITS = {
     "MetaRight": 0x0010, "AltLeft": 0x0020, "AltRight": 0x0040, "ControlRight": 0x2000,
 }
 MODIFIERS = frozenset(_MODIFIER_BITS)
+# Общий бит модификатора и его клавиши, левая первой.
+_MODIFIER_PAIRS = (
+    (Quartz.kCGEventFlagMaskControl, ("ControlLeft", "ControlRight")),
+    (Quartz.kCGEventFlagMaskShift, ("ShiftLeft", "ShiftRight")),
+    (Quartz.kCGEventFlagMaskAlternate, ("AltLeft", "AltRight")),
+    (Quartz.kCGEventFlagMaskCommand, ("MetaLeft", "MetaRight")),
+)
 
 _CLICKS = frozenset({
     Quartz.kCGEventLeftMouseDown, Quartz.kCGEventRightMouseDown, Quartz.kCGEventOtherMouseDown,
@@ -53,6 +63,14 @@ class RawEvent:
     repeat: bool
     user_data: int
     source_pid: int
+
+
+@dataclass(frozen=True)
+class Press:
+    """Нажатие обычной клавиши на клавиатуре и модификаторы, зажатые в этот момент."""
+
+    key: Key
+    held: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -83,6 +101,18 @@ def translate(raw: RawEvent, t: float) -> Key | Click | None:
         # Отпускание остаётся отпусканием, иначе детектор тапов считал бы клавишу зажатой.
         return Key(UNIDENTIFIED, Act.UP if act is Act.UP else Act.DOWN, t)
     return Key(code, act, t)
+
+
+def held_modifiers(flags: int) -> frozenset[str]:
+    """Модификаторы, зажатые по флагам события. Сторона не указана (виртуальная
+    клавиатура) — считаем, что зажат левый."""
+    held: set[str] = set()
+    for common, codes in _MODIFIER_PAIRS:
+        sides = [code for code in codes if flags & _MODIFIER_BITS[code]]
+        if not sides and flags & common:
+            sides = [codes[0]]
+        held.update(sides)
+    return frozenset(held)
 
 
 def _read(kind: int, event) -> RawEvent:
@@ -118,8 +148,8 @@ class _Session:
         self._thread.start()
         return self._ready.wait(START_TIMEOUT) and self._listening
 
-    def alive(self) -> bool:
-        return self._thread.is_alive()
+    def listening(self) -> bool:
+        return self._listening
 
     def stop(self) -> None:
         self._stopping.set()
@@ -134,10 +164,13 @@ class _Session:
         except Exception as exc:
             log_failure("ошибка потока перехвата", exc)
         finally:
-            self._listening = False
+            # до TapLost: получатель вправе сразу звать start()
+            listened, self._listening = self._listening, False
             if self._port is not None:
                 Quartz.CFMachPortInvalidate(self._port)  # снимает и источник с цикла
             self._ready.set()
+            if listened and not self._stopping.is_set():
+                self._report_end()
 
     def _listen(self) -> None:
         mask = 0
@@ -176,8 +209,13 @@ class _Session:
             Quartz.CGEventTapEnable(self._port, True)
             self._sink(TapLost())
             return
-        translated = translate(_read(kind, event), t)
-        if translated is not None:
+        raw = _read(kind, event)
+        translated = translate(raw, t)
+        if translated is None:
+            return
+        if kind == Quartz.kCGEventKeyDown and not raw.source_pid:
+            self._sink(Press(translated, held_modifiers(raw.flags)))
+        else:
             self._sink(translated)
 
     def _lose(self, exc: Exception) -> None:
@@ -189,6 +227,14 @@ class _Session:
             self._sink(TapLost())
         except Exception:
             pass  # sink сломан, причина уже в логе
+
+    def _report_end(self) -> None:
+        """Слушать перестали не по stop(): нажатия дальше идут мимо."""
+        log.error("перехват прекратился: цикл потока закончился сам")
+        try:
+            self._sink(TapLost())
+        except Exception as exc:
+            log_failure("ошибка перехвата", exc)
 
 
 class EventTap:
@@ -205,7 +251,7 @@ class EventTap:
 
     def start(self) -> bool:
         """Начать слушать; False — нет разрешения или поток не поднялся."""
-        if self._session is not None and self._session.alive():
+        if self._session is not None and self._session.listening():
             return True
         session = _Session(self._sink, self._clock)
         if not session.start():

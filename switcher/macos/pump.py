@@ -12,17 +12,20 @@ from collections.abc import Callable
 
 from switcher.core.engine import Engine
 from switcher.core.events import Act, Click, FocusChanged, Key, LayoutChanged
-from switcher.core.guard import guarded, log_failure
+from switcher.core.guard import Event, guarded, log_failure
 from switcher.core.ports import Layouts
-from switcher.macos.tap import MODIFIERS, TapLost
+from switcher.macos.tap import MODIFIERS, Press, TapLost
 
 MAX_AGE = 0.3  # секунды: правку по более старому событию не начинаем
+_NOT_A_TAP = 1.0  # секунды: заведомо дольше тапа Shift
 
-Item = Key | Click | LayoutChanged | FocusChanged | TapLost
+Item = Key | Press | Click | LayoutChanged | FocusChanged | TapLost
 
 
 def _is_press(item: Item) -> bool:
     """Нажатие, которое может изменить текст или место курсора."""
+    if isinstance(item, Press):
+        return True
     if isinstance(item, Key):
         return item.act is not Act.UP and item.code not in MODIFIERS
     return isinstance(item, Click)
@@ -43,7 +46,8 @@ class Pump:
         self._layouts = layouts
         self._secure_input = secure_input
         self._clock = clock
-        self._handle = guarded(lambda event: self._engine.handle(event))
+        self._handle = guarded(self._feed)
+        self._held: set[str] = set()  # модификаторы, зажатые по мнению движка
 
         self._lock = threading.Lock()  # очередь и счётчик меняются вместе
         self._queue: deque[Item] = deque()
@@ -102,7 +106,7 @@ class Pump:
                 self._update_suspension(item)
                 if item is None:
                     return
-                self._current = item
+                self._current = item.key if isinstance(item, Press) else item
                 self._dispatch(item)
         finally:
             self._current = None
@@ -124,11 +128,41 @@ class Pump:
         if isinstance(item, TapLost):
             self._handle(self._focus)
             return
+        if isinstance(item, Press):
+            self._sync_modifiers(item)
+            item = item.key
         # до разбора: правка, которую начнёт само это нажатие, места курсора не лишает
         during_edit = _is_press(item) and item.t <= self._edited_until
         self._handle(item)
         if during_edit:
             self._engine.lose_position()
+
+    def _feed(self, event: Event) -> None:
+        if isinstance(event, FocusChanged):
+            self._held.clear()  # движок тоже забывает зажатые клавиши
+        elif isinstance(event, Key) and event.code in MODIFIERS:
+            if event.act is Act.UP:
+                self._held.discard(event.code)
+            else:
+                self._held.add(event.code)
+        try:
+            self._engine.handle(event)
+        except Exception:
+            # ошибка могла случиться посреди правки: что осталось на экране, неизвестно
+            self._engine.lose_position()
+            raise
+
+    def _sync_modifiers(self, press: Press) -> None:
+        """Дослать движку нажатия и отпускания модификаторов, которых он не видел.
+
+        Смена окна и сбой перехвата забывают зажатые клавиши, а Cmd может быть ещё зажат:
+        без него V из Cmd+V стала бы буквой слова, и правка стёрла бы лишний символ.
+        Время отодвинуто от нажатия, чтобы досланный Shift не сошёл за тап.
+        """
+        for code in sorted(self._held - press.held):
+            self._handle(Key(code, Act.UP, press.key.t + _NOT_A_TAP))
+        for code in sorted(press.held - self._held):
+            self._handle(Key(code, Act.DOWN, press.key.t - _NOT_A_TAP))
 
     # --- приостановка: защищённый ввод или третья раскладка
 

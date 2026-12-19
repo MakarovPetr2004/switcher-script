@@ -7,7 +7,7 @@ import Quartz
 
 from switcher.core.events import Act, Click, Key
 from switcher.macos import tap
-from switcher.macos.tap import MAGIC, MODIFIERS, EventTap, RawEvent, TapLost, translate
+from switcher.macos.tap import MAGIC, MODIFIERS, EventTap, Press, RawEvent, TapLost, translate
 
 DOWN, UP, FLAGS = Quartz.kCGEventKeyDown, Quartz.kCGEventKeyUp, Quartz.kCGEventFlagsChanged
 SHIFT = Quartz.kCGEventFlagMaskShift
@@ -62,6 +62,23 @@ def test_modifier_bits(keycode, bit, code):
     assert translate(raw(FLAGS, keycode, bit), 1.0) == Key(code, Act.DOWN, 1.0)
     assert translate(raw(FLAGS, keycode, 0xFFFFFFFF & ~bit), 1.0) == Key(code, Act.UP, 1.0)
     assert code in MODIFIERS
+
+
+@pytest.mark.parametrize("flags, held", [
+    (0, set()),
+    (SHIFT | L_SHIFT, {"ShiftLeft"}),
+    (SHIFT | R_SHIFT, {"ShiftRight"}),
+    (SHIFT | L_SHIFT | R_SHIFT, {"ShiftLeft", "ShiftRight"}),
+    (Quartz.kCGEventFlagMaskCommand | 0x10 | SHIFT | L_SHIFT, {"MetaRight", "ShiftLeft"}),
+    # виртуальная клавиатура: сторона не указана
+    (SHIFT, {"ShiftLeft"}),
+    (Quartz.kCGEventFlagMaskControl, {"ControlLeft"}),
+    (Quartz.kCGEventFlagMaskAlternate, {"AltLeft"}),
+    (Quartz.kCGEventFlagMaskCommand | SHIFT | R_SHIFT, {"MetaLeft", "ShiftRight"}),
+    (Quartz.kCGEventFlagMaskAlphaShift | Quartz.kCGEventFlagMaskSecondaryFn, set()),
+])
+def test_held_modifiers(flags, held):
+    assert tap.held_modifiers(flags) == held
 
 
 def test_caps_lock_and_fn_are_ignored():
@@ -196,7 +213,33 @@ def test_callback_stamps_time_and_returns_event(quartz, make):
     event = raw(DOWN, 0x05)
     assert quartz.send(event) is event
     quartz.send(raw(DOWN, 0x05, user_data=MAGIC))
-    assert got == [Key("KeyG", Act.DOWN, 42.0)]
+    assert got == [Press(Key("KeyG", Act.DOWN, 42.0), frozenset())]
+
+
+def test_press_carries_held_modifiers(quartz, make):
+    got = []
+    make(got.append, clock=lambda: 1.0).start()
+    quartz.send(raw(DOWN, 0x09, Quartz.kCGEventFlagMaskCommand | 0x10, repeat=True))
+    assert got == [Press(Key("KeyV", Act.REPEAT, 1.0), frozenset({"MetaRight"}))]
+
+
+def test_only_keyboard_presses_carry_modifiers(quartz, make):
+    got = []
+    make(got.append, clock=lambda: 1.0).start()
+    quartz.send(raw(DOWN, 0x09, SHIFT | L_SHIFT, source_pid=500))
+    quartz.send(raw(UP, 0x09, SHIFT | L_SHIFT))
+    quartz.send(raw(FLAGS, 0x38, SHIFT | L_SHIFT))
+    assert got == [Key("Unidentified", Act.DOWN, 1.0), Key("KeyV", Act.UP, 1.0),
+                   Key("ShiftLeft", Act.DOWN, 1.0)]
+
+
+def test_stop_is_not_reported_as_loss(quartz, make, caplog):
+    got = []
+    item = make(got.append)
+    item.start()
+    item.stop()
+    assert got == []
+    assert caplog.records == []
 
 
 @pytest.mark.parametrize("kind", [
@@ -298,15 +341,18 @@ def test_stop_ends_thread_and_start_works_again(quartz, make):
     item.stop()
     assert item.start() is True
     quartz.send(raw(DOWN, 0x04))
-    assert got == [Key("KeyH", Act.DOWN, 1.0)]
+    assert got == [Press(Key("KeyH", Act.DOWN, 1.0), frozenset())]
 
 
-def test_start_after_loop_died(quartz, make):
+def test_start_after_loop_died(quartz, make, caplog):
     quartz.finished = True  # система закрыла порт: цикл закончился сам
-    item = make(lambda _: None)
+    got = []
+    item = make(got.append)
     item.start()
     quartz.threads[0].join(5)
     assert not quartz.threads[0].is_alive()
+    assert got == [TapLost()]
+    assert len(caplog.records) == 1
     quartz.finished = False
     assert item.start() is True
     assert len(quartz.created) == 2
