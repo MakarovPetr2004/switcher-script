@@ -1,8 +1,10 @@
 #!/bin/bash
-# Собирает и подписывает dist/MSwitcher.app.
+# Собирает и подписывает MSwitcher.app на Mac с процессором Apple.
 #
-#   install/macos/build.sh           подпись сертификатом «MSwitcher Signing» (make-cert.sh)
-#   install/macos/build.sh --adhoc   подпись без сертификата, только проверить сборку:
+#   install/macos/build.sh           dist/MSwitcher.app для процессоров Apple,
+#                                    подпись сертификатом «MSwitcher Signing» (make-cert.sh)
+#   install/macos/build.sh --intel   dist/intel/MSwitcher.app для Intel (сначала intel-env.sh)
+#   ключ --adhoc                     подпись без сертификата, только проверить сборку:
 #                                    разрешения macOS после каждой такой сборки слетают
 #
 # Приложение появляется в dist/ последним шагом, когда подпись уже проверена.
@@ -16,9 +18,6 @@ readonly HIGHEST_MACOS="14.0"  # выше нельзя: приложение н�
 ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"
 cd "$ROOT"
 readonly ROOT
-readonly WORK="$ROOT/build/macos"
-readonly APP="$WORK/stage/MSwitcher.app"
-readonly RESULT="$ROOT/dist/MSwitcher.app"
 
 fail() {
     printf 'build.sh: %s\n' "$*" >&2
@@ -26,11 +25,32 @@ fail() {
 }
 
 adhoc=false
-case "$#:${1:-}" in
-    0:) ;;
-    1:--adhoc) adhoc=true ;;
-    *) fail "неизвестные аргументы. Использование: build.sh [--adhoc]" ;;
-esac
+intel=false
+for argument in "$@"; do
+    case "$argument" in
+        --adhoc) adhoc=true ;;
+        --intel) intel=true ;;
+        *) fail "неизвестные аргументы. Использование: build.sh [--intel] [--adhoc]" ;;
+    esac
+done
+
+if $intel; then
+    ARCH="x86_64"
+    WORK="$ROOT/build/macos-intel"
+    RESULT="$ROOT/dist/intel/MSwitcher.app"
+    PREPARE="  install/macos/intel-env.sh"
+    export POETRY_VIRTUALENVS_PATH="$HOME/Library/Caches/mswitcher-build/intel/venvs"
+    export POETRY_VIRTUALENVS_IN_PROJECT=false
+else
+    ARCH="arm64"
+    WORK="$ROOT/build/macos"
+    RESULT="$ROOT/dist/MSwitcher.app"
+    PREPARE="  poetry python install 3.13
+  poetry env use 3.13
+  poetry install"
+fi
+readonly ARCH WORK RESULT PREPARE
+readonly APP="$WORK/stage/MSwitcher.app"
 
 # Прежняя сборка не должна сойти за новую, если эта не удастся.
 rm -rf "$RESULT" "$WORK"
@@ -38,24 +58,28 @@ rm -rf "$RESULT" "$WORK"
 # --- Python: переносимая сборка. Библиотеки Homebrew требуют той macOS, на которой собраны.
 
 command -v poetry >/dev/null || fail "не найден poetry"
+# без каталога poetry молча создал бы в нём пустое окружение с обычным Python
+if $intel && [[ ! -d "$POETRY_VIRTUALENVS_PATH" ]]; then
+    fail "нет окружения для Intel. Выполните:
+$PREPARE"
+fi
 python_info="$(poetry run python -c '
 import platform, sys, sysconfig
 print("%d.%d" % sys.version_info[:2], platform.machine(),
       sysconfig.get_config_var("PYTHONFRAMEWORK") or "-", sys.base_prefix)')" \
-    || fail "не запускается Python из poetry: выполните poetry install"
+    || fail "не запускается Python из poetry. Выполните:
+$PREPARE"
 read -r py_version py_arch py_framework py_prefix <<<"$python_info"
 py_ok=true
-[[ "$py_version" == 3.13 && "$py_arch" == arm64 && "$py_framework" == - ]] || py_ok=false
+[[ "$py_version" == 3.13 && "$py_arch" == "$ARCH" && "$py_framework" == - ]] || py_ok=false
 case "$py_prefix" in
     */Cellar/* | /opt/homebrew/* | /usr/local/*) py_ok=false ;;
 esac
 if ! $py_ok; then
-    fail "для сборки нужен переносимый Python 3.13 (arm64), а сейчас $py_version $py_arch из
+    fail "для сборки нужен переносимый Python 3.13 ($ARCH), а сейчас $py_version $py_arch из
   $py_prefix
 Выполните:
-  poetry python install 3.13
-  poetry env use 3.13
-  poetry install"
+$PREPARE"
 fi
 
 # --- Сертификат: до сборки, чтобы не ждать её зря.
@@ -103,7 +127,15 @@ iconutil -c icns "$WORK/MSwitcher.iconset" -o "$WORK/MSwitcher.icns"
 
 # --- Сборка. Кэш свой: в общем лежат библиотеки других сборок.
 
-PYINSTALLER_CONFIG_DIR="$WORK/cache" poetry run python -m PyInstaller \
+build_path="$PATH"
+if $intel; then
+    # PyInstaller зовёт lipo, а обёртка /usr/bin/lipo из Python для Intel не запускается:
+    # в инструментах Apple нет части для Intel. Сам инструмент запускается.
+    lipo_path="$(xcrun -f lipo)" || fail "не найден lipo: выполните xcode-select --install"
+    build_path="$(dirname "$lipo_path"):$PATH"
+fi
+PATH="$build_path" MSWITCHER_ARCH="$ARCH" MSWITCHER_WORK="$WORK" \
+    PYINSTALLER_CONFIG_DIR="$WORK/cache" poetry run python -m PyInstaller \
     --noconfirm --clean --log-level WARN \
     --workpath "$WORK/work" --distpath "$WORK/stage" "$ROOT/install/macos/MSwitcher.spec"
 [[ -d "$APP" ]] || fail "PyInstaller не создал приложение"
@@ -120,7 +152,7 @@ highest() { sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1; }
 
 min_macos="$LOWEST_MACOS"
 while IFS= read -r path; do
-    [[ "$(lipo -archs "$path")" == arm64 ]] || fail "не только arm64: $path"
+    [[ "$(lipo -archs "$path")" == "$ARCH" ]] || fail "не только ${ARCH}: $path"
     needs="$(vtool -show-build "$path" | awk '
         $1 == "minos" { print $2 }
         $2 == "LC_VERSION_MIN_MACOSX" { old = 1 }
@@ -170,11 +202,11 @@ if ! $adhoc; then
     [[ "$signed_by" == "$identity" ]] || fail "подписано другим сертификатом"
 fi
 
-mkdir -p "$ROOT/dist"
+mkdir -p "$(dirname "$RESULT")"
 mv "$APP" "$RESULT"
 version="$(plutil -extract CFBundleShortVersionString raw "$RESULT/Contents/Info.plist")"
 if $adhoc; then
-    echo "Готово: $RESULT, версия $version. Подпись временная: устанавливать эту сборку не стоит."
+    echo "Готово: $RESULT ($ARCH), версия $version. Подпись временная: устанавливать эту сборку не стоит."
 else
-    echo "Готово: $RESULT, версия $version, подписано «${CERT_NAME}»."
+    echo "Готово: $RESULT ($ARCH), версия $version, подписано «${CERT_NAME}»."
 fi

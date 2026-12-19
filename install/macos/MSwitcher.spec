@@ -1,10 +1,14 @@
-"""Сборка MSwitcher.app. Запускает build.sh: он готовит значок, ставит минимальную версию macOS
-и подписывает результат — сам по себе этот файл готового приложения не даёт."""
+"""Сборка MSwitcher.app. Запускает build.sh: он выбирает процессор, готовит значок, ставит
+минимальную версию macOS и подписывает результат — сам по себе этот файл готового приложения
+не даёт."""
 
+import os
 import sys
 from pathlib import Path
 
 ROOT = Path(SPECPATH).parents[1]
+ARCH = os.environ["MSWITCHER_ARCH"]
+WORK = Path(os.environ["MSWITCHER_WORK"])
 sys.path.insert(0, str(ROOT))
 
 from switcher import __version__  # noqa: E402
@@ -23,13 +27,13 @@ exe = EXE(
     name="MSwitcher",
     console=False,
     upx=False,
-    target_arch="arm64",
+    target_arch=ARCH,
 )
 files = COLLECT(exe, analysis.binaries, analysis.datas, name="MSwitcher", upx=False)
 app = BUNDLE(
     files,
     name="MSwitcher.app",
-    icon=str(ROOT / "build/macos/MSwitcher.icns"),
+    icon=str(WORK / "MSwitcher.icns"),
     bundle_identifier="net.local.mswitcher",
     version=__version__,
     info_plist={

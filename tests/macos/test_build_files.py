@@ -112,7 +112,8 @@ def test_spec():
     text = (INSTALL / "MSwitcher.spec").read_text()
     assert f'"{OWN_BUNDLE_ID}"' in text
     assert '"LSUIElement": True' in text
-    assert 'target_arch="arm64"' in text
+    assert "target_arch=ARCH" in text
+    assert 'ARCH = os.environ["MSWITCHER_ARCH"]' in text  # без умолчания: не тот процессор
     assert "__version__" in text
 
 
@@ -139,22 +140,31 @@ def build(tmp_path):
     script.parent.mkdir(parents=True)
     shutil.copy(INSTALL / "build.sh", script)
     old = tmp_path / "dist/MSwitcher.app"
-    old.mkdir(parents=True)
+    old_intel = tmp_path / "dist/intel/MSwitcher.app"
+    for app in (old, old_intel):
+        app.mkdir(parents=True)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    venvs = tmp_path / "Library/Caches/mswitcher-build/intel/venvs"
 
-    def run(*args, python="3.13 arm64 - /Users/me/python", identities=""):
+    def run(*args, python="3.13 arm64 - /Users/me/python", identities="", intel_env=True):
+        if intel_env:
+            venvs.mkdir(parents=True, exist_ok=True)
         for name, output in (("poetry", python), ("security", identities)):
             stub = bin_dir / name
-            stub.write_text(f"#!/bin/bash\ncat <<'END'\n{output}\nEND\n")
+            stub.write_text(f"#!/bin/bash\necho {name} \"${{POETRY_VIRTUALENVS_PATH:-}}\" >> "
+                            f"'{calls}'\ncat <<'END'\n{output}\nEND\n")
             stub.chmod(0o755)
-        result = subprocess.run(
-            ["/bin/bash", str(script), *args], capture_output=True, text=True,
-            env={**os.environ, "PATH": f"{bin_dir}:/usr/bin:/bin"}, timeout=30)
+        env = {**os.environ, "PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}
+        env.pop("POETRY_VIRTUALENVS_PATH", None)  # задан, когда сами тесты идут под Intel
+        result = subprocess.run(["/bin/bash", str(script), *args], capture_output=True, text=True,
+                                env=env, timeout=30)
         assert result.returncode != 0
         return result.stderr
 
-    run.old = old
+    run.old, run.old_intel, run.venvs = old, old_intel, venvs
+    run.calls = lambda: calls.read_text().splitlines() if calls.exists() else []
     return run
 
 
@@ -182,6 +192,33 @@ def test_build_rejects_two_certificates(build):
 def test_failed_build_leaves_no_old_app(build):
     build()
     assert not build.old.exists()
+
+
+INTEL_PYTHON = "3.13 x86_64 - /Users/me/python"
+
+
+@pytest.mark.parametrize("args", [("--intel", "--adhoc"), ("--adhoc", "--intel")])
+def test_intel_build_rejects_arm_python(build, args):
+    assert "intel-env.sh" in build(*args)
+    assert build.calls() == [f"poetry {build.venvs}"]
+
+
+def test_intel_build_needs_environment(build):
+    """Иначе poetry молча создал бы пустое окружение не для того процессора."""
+    assert "intel-env.sh" in build("--intel", "--adhoc", python=INTEL_PYTHON, intel_env=False)
+    assert build.calls() == []
+
+
+def test_intel_build_needs_certificate(build):
+    assert "make-cert.sh" in build("--intel", python=INTEL_PYTHON)
+
+
+def test_failed_build_keeps_app_for_other_processor(build):
+    build()
+    assert build.old_intel.exists()
+    build.old.mkdir()
+    build("--intel")
+    assert build.old.exists() and not build.old_intel.exists()
 
 
 def test_build_rejects_unknown_argument(build):
