@@ -56,11 +56,14 @@ class Desktop:
         self.on_paste = lambda: None
         self.on_save = lambda: None
         self.secure = lambda: False
+        self.may_copy = True
+        self.on_ax = lambda: None
         self.activity = 0  # сколько раз человек что-то нажал
         self.timers = []
         self.port = MacSelection(
             self, self, self, self, sleep=lambda seconds: self.sleep(seconds),
             secure_input=lambda: self.secure(), activity=lambda: self.activity,
+            may_copy=lambda: self.may_copy,
             later=lambda seconds, callback: self.timers.append((self.now + seconds, callback)))
 
     def put(self, contents):
@@ -69,6 +72,7 @@ class Desktop:
 
     # ax
     def selected_text(self):
+        self.on_ax()
         return self.ax_text
 
     # layouts
@@ -208,6 +212,24 @@ def test_unsupported_ax_uses_copy():
     assert desktop.pasted == [{"text": "привет"}]
     assert desktop.typed == []
     assert desktop.clipboard == PNG
+
+
+def test_copy_is_not_pressed_where_it_takes_whole_line():
+    """Редактор кода по Cmd+C без выделения копирует строку: её перевод вставился бы у курсора."""
+    desktop = Desktop(selected={"text": "строка целиком"})
+    desktop.may_copy = False
+    assert desktop.convert() is None
+    assert (desktop.combos, desktop.typed, desktop.reads, desktop.count) == ([], [], 0, 7)
+
+
+def test_known_selection_is_converted_where_copy_is_not_allowed():
+    desktop = Desktop(ax="ghbdtn")
+    desktop.may_copy = False
+    assert desktop.convert() == "ru"
+    assert desktop.typed == ["привет"]
+    desktop.ax_text = "ghbdtn\nvbh"
+    assert desktop.convert() == "ru"
+    assert desktop.combos == [PASTE] and desktop.pasted == [{"text": "привет\nмир"}]
 
 
 def test_slow_copy_is_awaited():
@@ -363,6 +385,47 @@ def test_human_copy_before_secure_input_is_kept():
     assert (desktop.clipboard, desktop.restored) == ({"text": "моё"}, 0)
 
 
+@pytest.mark.parametrize("ax", ["ghbdtn", "a\tb", None])
+def test_human_action_while_program_answers_stops_everything(ax):
+    """Выделения, о котором программа рассказала, может уже не быть."""
+    desktop = Desktop(ax=ax, selected={"text": "ghbdtn"})
+    desktop.on_ax = lambda: setattr(desktop, "activity", 1)
+    assert desktop.convert() is None
+    assert (desktop.typed, desktop.combos) == ([], [])
+    assert (desktop.clipboard, desktop.count) == (PNG, 7)
+
+
+def test_human_action_during_copy_stops_paste():
+    desktop = Desktop(selected={"text": "ghbdtn"}, copy_after=0.02)
+    sleep = desktop.sleep
+
+    def press(seconds):
+        desktop.activity = 1
+        sleep(seconds)
+
+    desktop.sleep = press
+    assert desktop.convert() is None
+    assert desktop.combos == [COPY]
+    # в буфере мог быть и собственный Cmd+C человека: не трогаем
+    assert (desktop.clipboard, desktop.restored) == ({"text": "ghbdtn"}, 0)
+
+
+@pytest.mark.parametrize("ax", ["a\tb", None])
+def test_human_action_during_write_stops_paste(ax):
+    """Записали мы сами, поэтому буфер возвращается."""
+    desktop = Desktop(ax=ax, selected={"text": "ghbdtn"})
+    write = desktop.write
+
+    def press(text):
+        write(text)
+        desktop.activity = 1
+
+    desktop.write = press
+    assert desktop.convert() is None
+    assert PASTE not in desktop.combos
+    assert desktop.clipboard == PNG
+
+
 def test_own_text_is_removed_after_human_action():
     """В буфере всё ещё наш перевод: что бы человек ни нажал, возвращать можно."""
     desktop = Desktop(selected={"text": "ghbdtn"})
@@ -374,13 +437,13 @@ def test_own_text_is_removed_after_human_action():
 def test_failed_write_after_human_action_restores():
     """Буфер очистили мы сами, а не человек."""
     desktop = Desktop(selected={"text": "ghbdtn"}, copy_after=0.02)
-    sleep = desktop.sleep
+    write = desktop.write
 
-    def press(seconds):
+    def press(text):
         desktop.activity = 1
-        sleep(seconds)
+        write(text)
 
-    desktop.sleep = press
+    desktop.write = press
     desktop.fail_on = "write"
     with pytest.raises(OSError):
         desktop.convert()

@@ -39,3 +39,12 @@ MACOS_RULES = BuiltinRules(
     },
     no_selection=TERMINALS,
 )
+
+
+def copy_takes_line(app_class: str) -> bool:
+    """Редактор кода: без выделения Cmd+C копирует там всю строку. Режим, который для него
+    выбрал человек, этого не меняет, поэтому смотрим только на встроенные правила."""
+    name = app_class.lower()
+    return MACOS_RULES.apps.get(name) is Mode.MANUAL or any(
+        name.startswith(prefix) for prefix, mode in MACOS_RULES.prefixes.items()
+        if mode is Mode.MANUAL)

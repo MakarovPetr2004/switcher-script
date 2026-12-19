@@ -28,7 +28,7 @@ from switcher.macos.log import install_hooks
 from switcher.macos.log import setup as setup_log
 from switcher.macos.paths import paths
 from switcher.macos.pump import Pump
-from switcher.macos.rules import MACOS_RULES
+from switcher.macos.rules import MACOS_RULES, copy_takes_line
 from switcher.macos.selection import AxFocus, MacSelection, Pasteboard
 from switcher.macos.service import Delayed, Runtime, Service
 from switcher.macos.tap import EventTap
@@ -91,6 +91,7 @@ def build_engine(home: Path) -> Runtime:
         layouts=layouts,
         selection=MacSelection(emitter, layouts, AxFocus(), Pasteboard(),
                                secure_input=tis.secure_input, later=delayed,
+                               may_copy=lambda: not copy_takes_line(pump.app_class()),
                                activity=lambda: pump.activity()),
         dicts=dicts,
         rules=AppRules.load(apps, MACOS_RULES),

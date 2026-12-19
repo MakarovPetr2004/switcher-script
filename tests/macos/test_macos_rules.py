@@ -2,7 +2,7 @@ import pytest
 
 from switcher.core.program_exceptions import ExcludedProgram, ProgramExceptions
 from switcher.core.rules import AppRules, Mode
-from switcher.macos.rules import MACOS_RULES
+from switcher.macos.rules import MACOS_RULES, copy_takes_line
 
 
 TERMINALS = ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty",
@@ -83,6 +83,15 @@ def test_terminal_is_added_and_removed_by_human(tmp_path, before):
     programs.remove("com.apple.terminal")
     assert mode() is Mode.AUTO
     assert "com.apple.terminal" not in [program.app_class for program in programs.list()]
+
+
+@pytest.mark.parametrize(("app", "expected"), [
+    *((name, True) for name, mode in MACOS_RULES.apps.items() if mode is Mode.MANUAL),
+    ("com.microsoft.VSCode", True), ("com.jetbrains.PyCharm", True),
+    ("com.valvesoftware.steam", False), ("com.apple.Notes", False), ("", False),
+])
+def test_copy_takes_line_in_code_editors(app, expected):
+    assert copy_takes_line(app) is expected
 
 
 def test_keys_are_lowercase():

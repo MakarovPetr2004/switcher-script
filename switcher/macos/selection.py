@@ -5,7 +5,10 @@
 им нажимаем Cmd+C и Cmd+V. Буфер человека потом возвращается, а если программа ответила
 на Cmd+C, когда её уже не ждали, — чуть позже, по таймеру. Не возвращается он, если новое
 в буфере могло быть собственным Cmd+C человека: буфер сменился после нашей записи или до неё
-дело не дошло (выделен не текст, включился защищённый ввод), а человек нажал клавишу или щёлкнул.
+дело не дошло, а человек нажал клавишу или щёлкнул.
+
+Человек что-то сделал, пока мы спрашивали или копировали, — ничего не печатаем и не вставляем:
+выделения уже может не быть, и текст попал бы не туда.
 
 Вызывать только из главного потока.
 """
@@ -90,6 +93,8 @@ class MacSelection:
     """Порт Selection.
 
     secure_input — включён ли защищённый ввод: тогда ничего не нажимаем.
+    may_copy — можно ли узнавать выделение через Cmd+C. Редакторы кода без выделения копируют
+    всю строку, и её перевод вставился бы у курсора.
     later(секунды, функция) — вызвать позже в главном потоке.
     activity — счётчик действий человека: по нему чужое изменение буфера отличаем от ответа
     программы на наш Cmd+C.
@@ -98,6 +103,7 @@ class MacSelection:
     def __init__(self, emitter: MacEmitter, layouts: MacLayouts, ax: Ax, pasteboard: Clipboard,
                  sleep: Callable[[float], None] = time.sleep,
                  secure_input: Callable[[], bool] = lambda: False, *,
+                 may_copy: Callable[[], bool] = lambda: True,
                  later: Callable[[float, Callable[[], None]], None],
                  activity: Callable[[], int]) -> None:
         self._emitter = emitter
@@ -106,37 +112,43 @@ class MacSelection:
         self._pasteboard = pasteboard
         self._sleep = sleep
         self._secure_input = secure_input
+        self._may_copy = may_copy
         self._later = later
         self._activity = activity
         self._unanswered: _Unanswered | None = None
         self._tick = guarded(self._check_unanswered)  # исключение из таймера завершило бы Qt
 
     def convert_if_selected(self) -> str | None:
+        activity = self._activity()
         text = self._ax.selected_text()
-        # пока программа отвечала, человек мог перейти в поле пароля
-        if text == "" or self._secure_input():
+        # пока программа отвечала, человек мог снять выделение или перейти в поле пароля
+        if text == "" or self._interrupted(activity):
+            return None
+        if text is None and not self._may_copy():
             return None
         if text is None or len(text) > MAX_TYPED or not _NOT_TYPED.isdisjoint(text):
-            return self._through_clipboard(text)
+            return self._through_clipboard(text, activity)
         result = self._convert(text)
         language = result_language(result)
         if not self._emitter.type_text(result, language):
-            return self._through_clipboard(text)
+            return self._through_clipboard(text, activity)
         return language
+
+    def _interrupted(self, activity: int) -> bool:
+        """Человек что-то сделал после отсчёта activity или включился защищённый ввод."""
+        return self._activity() != activity or self._secure_input()
 
     def _convert(self, text: str) -> str:
         return convert_text(text, mapping=self._layouts.table().en_to_ru())
 
-    def _through_clipboard(self, text: str | None) -> str | None:
+    def _through_clipboard(self, text: str | None, activity: int) -> str | None:
         """Вставить перевод через буфер; text None — сначала скопировать выделение."""
         self._settle()  # ответ на прошлый Cmd+C мог уже прийти: это не буфер человека
-        activity = self._activity()
         before = self._pasteboard.change_count()
         saved = self._pasteboard.save()
         # большой буфер читается долго: за это время он и поле ввода могли смениться, а ответ
         # программы на Cmd+C человека — ещё не прийти
-        if (self._pasteboard.change_count() != before or self._activity() != activity
-                or self._secure_input()):
+        if self._pasteboard.change_count() != before or self._interrupted(activity):
             return None
         # ждать прошлых ответов дальше будем вместе с новым: буфер человека тот же самый
         previous, self._unanswered = self._unanswered, None
@@ -148,12 +160,12 @@ class MacSelection:
                 if text is None:
                     return None
             result = self._convert(text)
-            if self._secure_input():
+            if self._interrupted(activity):
                 return None
             writing = True
             self._pasteboard.write(result)
             written = self._pasteboard.change_count()
-            if self._secure_input():
+            if self._interrupted(activity):
                 return None
             self._emitter.combo("MetaLeft", "KeyV")
             self._sleep(PASTED_DELAY)

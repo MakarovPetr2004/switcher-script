@@ -352,8 +352,8 @@ def test_later_uses_main_loop(qapp):
 
 
 @pytest.mark.parametrize("interrupted", [True, False])
-def test_typing_during_clipboard_exchange_loses_position(system, runtime, interrupted):
-    """Нажатие между Cmd+C и Cmd+V: где курсор, неизвестно, следующее слово не исправляем."""
+def test_typing_during_clipboard_exchange_stops_paste(system, runtime, interrupted):
+    """Нажатие между Cmd+C и Cmd+V: вставка попала бы уже не в выделение."""
     selection = system.selection
     waits = []
 
@@ -367,14 +367,37 @@ def test_typing_during_clipboard_exchange_loses_position(system, runtime, interr
     selection.on_sleep = on_sleep
     runtime.focus.send(EDITOR)
     double_shift(runtime)
-    assert len([out for out in system.posted if out.down]) == 2  # Cmd+C и Cmd+V
-    assert selection.contents == "моё"
+    # Cmd+C и Cmd+V
+    assert len([out for out in system.posted if out.down]) == (1 if interrupted else 2)
+    # после нажатия в буфере мог быть и собственный Cmd+C человека: не возвращаем
+    assert selection.contents == ("ghbdtn" if interrupted else "моё")
     system.posted.clear()
     system.tis.selected = ABC
     runtime.pump.put(LayoutChanged("us"))
     type_word(runtime, *GHBDTN, "Space")
     runtime.pump.drain()
-    assert text(system.posted) == ("" if interrupted else "привет")
+    assert text(system.posted) == "привет"  # не вставляли — место курсора не потеряно
+
+
+@pytest.mark.parametrize("mode", [None, "manual", "auto"])
+@pytest.mark.parametrize(("name", "copies"), [
+    ("com.microsoft.VSCode", False), ("com.jetbrains.pycharm", False),
+    ("org.telegram.desktop", True),
+])
+def test_copy_is_not_pressed_in_code_editors(system, tmp_path, name, copies, mode):
+    """Режим, который выбрал человек, на это не влияет, как и добавленная им программа."""
+    if mode is not None:
+        path = tmp_path / "Library/Application Support/MSwitcher/apps.toml"
+        path.parent.mkdir(parents=True)
+        path.write_text(f'[apps]\n"{name}" = "{mode}"\n')
+    runtime = app.build_engine(tmp_path)
+    runtime.focus.send(FocusChanged(name))
+    double_shift(runtime)
+    assert bool(system.posted) is copies
+    system.posted.clear()
+    system.selection.answer = "ghbdtn"
+    double_shift(runtime)
+    assert text(system.posted) == "привет"
 
 
 def test_no_dictionary(system, tmp_path, monkeypatch):
