@@ -21,14 +21,17 @@ INSTALL = ROOT / "install" / "macos"
 SECRET = "тайна"
 
 
-@pytest.mark.parametrize("name", ["build.sh", "make-cert.sh", "package.sh"])
+SCRIPTS = ["build.sh", "intel-env.sh", "make-cert.sh", "package.sh"]
+
+
+@pytest.mark.parametrize("name", SCRIPTS)
 def test_scripts_parse(name):
     script = INSTALL / name
     assert os.access(script, os.X_OK)
     subprocess.run(["/bin/bash", "-n", str(script)], check=True)
 
 
-@pytest.mark.parametrize("name", ["build.sh", "make-cert.sh", "package.sh"])
+@pytest.mark.parametrize("name", SCRIPTS)
 def test_variables_are_separated_from_russian_text(name):
     """bash 3.2 из macOS считает байты кириллицы и кавычек продолжением имени: $NAME»."""
     text = (INSTALL / name).read_text()
@@ -185,6 +188,48 @@ def test_build_rejects_unknown_argument(build):
     assert "--adhoc" in build("--ad-hoc")
 
 
+# --- intel-env.sh: ничего не скачивает и не ставит, команды подставные
+
+
+@pytest.fixture
+def intel_env(tmp_path):
+    """Запускает intel-env.sh в пустом доме; каждая подставная команда пишет, что её звали."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+
+    def run(**commands):
+        for name in ("arch", "curl", "poetry"):
+            stub = bin_dir / name
+            stub.write_text(f"#!/bin/bash\necho {name} >> '{calls}'\n{commands.get(name, '')}\n")
+            stub.chmod(0o755)
+        result = subprocess.run(
+            ["/bin/bash", str(INSTALL / "intel-env.sh")], capture_output=True, text=True,
+            env={**os.environ, "PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)},
+            timeout=30)
+        assert result.returncode != 0
+        return result.stderr
+
+    run.calls = lambda: calls.read_text().split()
+    run.files = lambda: [path for path in (tmp_path / "Library").rglob("*") if path.is_file()]
+    run.python = tmp_path / "Library/Caches/mswitcher-build/intel/python"
+    return run
+
+
+def test_intel_env_needs_rosetta(intel_env):
+    assert "softwareupdate --install-rosetta" in intel_env(arch="exit 1")
+    assert intel_env.calls() == ["arch"]
+
+
+def test_intel_env_rejects_wrong_download(intel_env):
+    """Загрузка оборвалась или файл подменён: ничего не распаковано и не запущено."""
+    download = 'while [ $# -gt 1 ]; do [ "$1" = -o ] && echo чужое > "$2"; shift; done'
+    assert "контрольная сумма" in intel_env(curl=download)
+    assert intel_env.calls() == ["arch", "curl"]
+    assert not intel_env.python.exists()
+    assert intel_env.files() == []
+
+
 # --- make-cert.sh: только чтение, запускать его нельзя
 
 
@@ -226,7 +271,9 @@ def package(tmp_path):
         (root / name).write_text(text)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    env = {**os.environ, "PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path),
+    # настоящий git, а не обёртка /usr/bin/git: из Python для Intel она не запускается
+    tools = subprocess.check_output(["/usr/bin/xcode-select", "-p"], text=True).strip()
+    env = {**os.environ, "PATH": f"{bin_dir}:{tools}/usr/bin:/usr/bin:/bin", "HOME": str(tmp_path),
            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
 
     def git(*args):
