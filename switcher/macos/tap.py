@@ -24,7 +24,10 @@ MAGIC = 0x4D535750  # метка своих событий (kCGEventSourceUserDa
 START_TIMEOUT = 2.0  # сколько ждать, пока поток поднимет перехват
 _STOP_TIMEOUT = 2.0
 _LOOP_SECONDS = 1.0
-_SAME_PRESS = 0.5  # секунды: настолько время одного нажатия у нас и у системы может разойтись
+# Секунды: событие доходит до перехвата с задержкой, и время одного нажатия у нас и у системы
+# расходится. Заметно меньше промежутка между клавишами при быстром наборе (0,1 с).
+_SAME_PRESS = 0.05
+_NOT_STOPPED = (float("inf"), float("inf"))
 
 # Биты NX_DEVICE*KEYMASK из IOKit/hidsystem/IOLLEvent.h: у каждой клавиши свой, общий
 # kCGEventFlagMaskShift не скажет, какой из двух Shift отпущен. PyObjC их не даёт.
@@ -267,6 +270,7 @@ class EventTap:
         self._moment = moment
         self._since_press = since_press
         self._last_press: tuple[float, float] | None = None
+        self._stopped = _NOT_STOPPED  # когда остановили; закончился сам — неизвестно
         self._session: _Session | None = None
         # могли ли до последнего start() нажать клавишу, которой перехват не видел
         self.missed_press = True
@@ -282,6 +286,7 @@ class EventTap:
             return False
         self._session = session
         self.missed_press = not self._is_last(last_press)
+        self._stopped = _NOT_STOPPED
         return True
 
     def _on_press(self) -> None:
@@ -290,14 +295,14 @@ class EventTap:
     def _is_last(self, press: tuple[float, float] | None) -> bool:
         """Было ли это нажатие на клавиатуре последним; узнать не удалось — False.
 
-        Считает ли система время сна, в документации не сказано: годится совпадение по любым
-        из двух часов."""
+        Нажатие после остановки — уже другое, каким бы близким оно ни было. Считает ли система
+        время сна, в документации не сказано: годится совпадение по любым из двух часов."""
         if press is None:
             return False
         try:
             since = self._since_press()
-            return any(abs(since - (now - then)) <= _SAME_PRESS
-                       for now, then in zip(self._moment(), press))
+            return any(abs(since - (now - then)) <= _SAME_PRESS and since >= now - stopped
+                       for now, then, stopped in zip(self._moment(), press, self._stopped))
         except Exception as exc:
             log_failure("не удалось узнать время последнего нажатия", exc)
             return False
@@ -309,4 +314,5 @@ class EventTap:
     def stop(self) -> None:
         session, self._session = self._session, None
         if session is not None:
+            self._stopped = self._moment()  # до остановки: дальше нажатия могут пройти мимо
             session.stop()

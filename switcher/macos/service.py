@@ -193,8 +193,10 @@ class Service(QObject):
         self._runtime.pump.drain()
         # Начало слова могло пройти мимо; после разбора очереди, иначе её сброс снимет метку.
         # После сна обычно никто ничего не нажимал, и пропускать слово незачем.
-        if not woke or self._runtime.tap.missed_press:
+        if not woke:
             self._runtime.engine.lose_position()
+        elif self._runtime.tap.missed_press:
+            self._runtime.pump.skip_first_word()
 
     def _stop_tap(self) -> None:
         if not self.listening:
@@ -223,6 +225,7 @@ class Service(QObject):
         try:
             self._reset_retry()
             self._stop_tap()
+            self._runtime.pump.wake_up()
             self._woke = True
             self.watch()
         except Exception as exc:

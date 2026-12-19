@@ -720,6 +720,94 @@ def test_word_started_before_sleep_is_forgotten(system, runtime, service):
     assert system.posted == []
 
 
+AWAY = FocusChanged("")
+ORDERS = {
+    "focus, wake": (AWAY, EDITOR, "wake"),
+    "wake between": (AWAY, "wake", EDITOR),
+    "wake, focus": ("wake", AWAY, EDITOR),
+    "wake, lock": (AWAY, "wake", EDITOR, AWAY, EDITOR),
+    "two pauses": (AWAY, AWAY, "wake", EDITOR),
+    "other window first": (FocusChanged("com.apple.Safari"), AWAY, "wake", EDITOR),
+}
+
+
+def sleep_and_wake(system, runtime, order):
+    for step in ORDERS[order]:
+        if step == "wake":
+            system.wake.callback()
+        else:
+            runtime.focus.send(step)
+
+
+@pytest.mark.parametrize("order", ORDERS)
+@pytest.mark.parametrize("reason", ["word was started", "press was missed"])
+def test_first_word_after_sleep_is_skipped_in_any_order(system, runtime, service, order, reason):
+    """Смена окна снимает метку движка, а начало слова на экране остаётся."""
+    service.start()
+    started = reason == "word was started"
+    type_word(runtime, "Space", *(["KeyA"] if started else []))
+    runtime.tap.missed_press = not started
+    sleep_and_wake(system, runtime, order)
+    type_word(runtime, *GHBDTN, "Space")
+    runtime.pump.drain()
+    assert system.posted == []
+    type_word(runtime, *GHBDTN, "Space")
+    runtime.pump.drain()
+    assert text(system.posted) == "привет"
+
+
+@pytest.mark.parametrize("order", ORDERS)
+@pytest.mark.parametrize("last", ["Space", "Enter"])
+def test_first_word_after_sleep_is_fixed_in_any_order(system, runtime, service, order, last):
+    service.start()
+    type_word(runtime, "KeyA", last)
+    runtime.tap.missed_press = False
+    sleep_and_wake(system, runtime, order)
+    type_word(runtime, *GHBDTN, "Space")
+    runtime.pump.drain()
+    assert text(system.posted) == "привет"
+
+
+def test_started_word_is_remembered_through_password_field(system, runtime, service):
+    """Экран блокировки включает защищённый ввод раньше, чем приходит смена окна."""
+    service.start()
+    type_word(runtime, "Space", "KeyA")
+    runtime.pump.drain()
+    runtime.tap.missed_press = False
+    system.tis.secure = True
+    runtime.focus.send(AWAY)
+    system.wake.callback()
+    system.tis.secure = False
+    runtime.focus.send(EDITOR)
+    type_word(runtime, *GHBDTN, "Space")
+    runtime.pump.drain()
+    assert system.posted == []
+
+
+def test_press_outside_programs_does_not_use_up_skip(system, runtime, service):
+    """Клавиша, нажатая до возврата фокуса, в слово не попала."""
+    service.start()
+    type_word(runtime, "Space", "KeyA")
+    runtime.tap.missed_press = False
+    runtime.focus.send(AWAY)
+    system.wake.callback()
+    type_word(runtime, "Enter")
+    runtime.focus.send(EDITOR)
+    type_word(runtime, *GHBDTN, "Space")
+    runtime.pump.drain()
+    assert system.posted == []
+
+
+def test_window_change_without_sleep_is_as_before(system, runtime, service):
+    service.start()
+    type_word(runtime, "Space", "KeyA")
+    runtime.focus.send(AWAY)
+    runtime.focus.send(EDITOR)
+    type_word(runtime, *GHBDTN, "Space")
+    runtime.pump.drain()
+    assert text(system.posted) == "привет"
+
+
 def test_word_after_wake_is_fixed_when_tap_starts_later(system, runtime, service):
     service.start()
     type_word(runtime, "Space")

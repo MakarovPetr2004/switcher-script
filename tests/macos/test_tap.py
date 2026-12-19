@@ -401,7 +401,7 @@ def restarted(quartz, make, keyboard):
         item = make(lambda _: None, moment=keyboard.moment, since_press=keyboard.since_press)
         item.start()
         keyboard.press()
-        keyboard.wait(0.1)  # событие дошло до перехвата не сразу
+        keyboard.wait(0.03)  # событие дошло до перехвата не сразу
         quartz.send(raw(DOWN, 0x05, repeat=repeat, source_pid=source_pid))
         keyboard.wait(30)
         item.stop()
@@ -420,6 +420,40 @@ def test_sleep_without_presses_misses_nothing(restarted):
 
 def test_press_without_tap_is_noticed(restarted, keyboard):
     assert restarted(keyboard.press).missed_press is True
+
+
+@pytest.mark.parametrize(("gap", "stopped_first"), [(0.01, True), (0.15, True), (0.15, False)])
+def test_press_during_restart_is_noticed(quartz, make, keyboard, gap, stopped_first):
+    """Человек печатает, пока перехват перезапускается: соседнее нажатие — не то же самое."""
+    item = make(lambda _: None, moment=keyboard.moment, since_press=keyboard.since_press)
+    item.start()
+    keyboard.press()
+    quartz.send(raw(DOWN, 0x31))
+    if stopped_first:
+        item.stop()
+        keyboard.wait(gap)
+        keyboard.press()
+    else:  # нажатие система приняла, а до перехвата оно дойти не успело
+        keyboard.wait(gap)
+        keyboard.press()
+        item.stop()
+    keyboard.wait(0.02)
+    item.start()
+    assert item.missed_press is True
+
+
+def test_restart_right_after_press_misses_nothing(quartz, make, keyboard):
+    item = make(lambda _: None, moment=keyboard.moment, since_press=keyboard.since_press)
+    for _ in range(2):  # остановка прошлого раза на следующий не влияет
+        item.start()
+        keyboard.press()
+        keyboard.wait(0.01)
+        quartz.send(raw(DOWN, 0x31))
+        keyboard.wait(0.01)
+        item.stop()
+        keyboard.wait(0.02)
+    item.start()
+    assert item.missed_press is False
 
 
 def test_press_seen_before_sleep_only_by_system_is_noticed(quartz, restarted):

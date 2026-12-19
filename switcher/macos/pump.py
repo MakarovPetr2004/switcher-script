@@ -58,6 +58,10 @@ class Pump:
         self._current: Item | None = None  # событие, которое разбирается
         self._edited_until = float("-inf")
         self._focus = FocusChanged("")
+        # Сон: уведомления о нём, о смене окна и о пробуждении приходят в любом порядке, а смена
+        # окна снимает метку движка. Поэтому помним сами до первого нажатия в программе.
+        self._word_cut = False  # слово не закончили, а окно сменилось или перехват прервался
+        self._skip_first = False  # первое слово не исправлять
         # до первой проверки раскладка неизвестна: программа могла стартовать на третьей
         self._suspended = True
         # в очереди прошла смена на третью раскладку, обратной ещё не было
@@ -80,6 +84,15 @@ class Pump:
     def focus(self, event: FocusChanged) -> None:
         """Сменилось активное окно: встаёт в очередь за уже пришедшими нажатиями."""
         self.put(event)
+
+    def wake_up(self) -> None:
+        """Mac проснулся: слово, начатое до сна, могут продолжить, за целое его не принимать."""
+        self.drain()
+        self._skip_first |= self._word_cut or self._engine.mid_word()
+
+    def skip_first_word(self) -> None:
+        """Первое слово в программе не исправлять, сколько бы раз до него ни сменилось окно."""
+        self._skip_first = True
 
     def edited(self, start: float, end: float) -> None:
         """Отправитель печатал с start до end (часы Pump). Может прийти несколько раз за событие.
@@ -140,6 +153,10 @@ class Pump:
                 self._engine.lose_position()
             return
         if isinstance(item, Press):
+            if self._focus.app_class:  # иначе это экран блокировки: в слово клавиша не попала
+                if self._skip_first:
+                    self._engine.lose_position()
+                self._word_cut = self._skip_first = False
             self._sync_modifiers(item)
             item = item.key
         # до разбора: правка, которую начнёт само это нажатие, места курсора не лишает
@@ -150,6 +167,7 @@ class Pump:
 
     def _feed(self, event: Event) -> None:
         if isinstance(event, FocusChanged):
+            self._word_cut |= self._engine.mid_word()
             self._held.clear()  # движок тоже забывает зажатые клавиши
         elif isinstance(event, Key) and event.code in MODIFIERS:
             if event.act is Act.UP:
