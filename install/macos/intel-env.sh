@@ -49,10 +49,15 @@ fi
 
 export POETRY_VIRTUALENVS_PATH="$HOME_DIR/venvs"
 export POETRY_VIRTUALENVS_IN_PROJECT=false
+processor() { poetry run python -c 'import platform; print(platform.machine())'; }
+
+# env use оставит окружение с обычным Python, если версия совпала: такое убираем сами
+if [[ -n "$(poetry env list 2>/dev/null)" && "$(processor 2>/dev/null || true)" != x86_64 ]]; then
+    poetry env remove --all || fail "не удалено окружение не для Intel"
+fi
 poetry env use "$PYTHON" || fail "poetry не принял Python для Intel"
 poetry install --no-interaction || fail "не установлены зависимости"
-ready="$(poetry run python -c 'import platform; print(platform.machine())')" \
-    || fail "не запускается Python из окружения"
+ready="$(processor)" || fail "не запускается Python из окружения"
 [[ "$ready" == x86_64 ]] || fail "окружение не для Intel: $ready"
 
 echo "Готово. Сборка: install/macos/build.sh --intel"

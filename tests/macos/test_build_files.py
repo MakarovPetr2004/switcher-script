@@ -153,7 +153,7 @@ def build(tmp_path):
             venvs.mkdir(parents=True, exist_ok=True)
         for name, output in (("poetry", python), ("security", identities)):
             stub = bin_dir / name
-            stub.write_text(f"#!/bin/bash\necho {name} \"${{POETRY_VIRTUALENVS_PATH:-}}\" >> "
+            stub.write_text(f"#!/bin/bash\necho {name} \"${{POETRY_VIRTUALENVS_PATH:-}}\" $1 $2 $3 >> "
                             f"'{calls}'\ncat <<'END'\n{output}\nEND\n")
             stub.chmod(0o755)
         env = {**os.environ, "PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}
@@ -200,13 +200,19 @@ INTEL_PYTHON = "3.13 x86_64 - /Users/me/python"
 @pytest.mark.parametrize("args", [("--intel", "--adhoc"), ("--adhoc", "--intel")])
 def test_intel_build_rejects_arm_python(build, args):
     assert "intel-env.sh" in build(*args)
-    assert build.calls() == [f"poetry {build.venvs}"]
+    assert build.calls()[-1].startswith(f"poetry {build.venvs} run python")
 
 
 def test_intel_build_needs_environment(build):
     """Иначе poetry молча создал бы пустое окружение не для того процессора."""
     assert "intel-env.sh" in build("--intel", "--adhoc", python=INTEL_PYTHON, intel_env=False)
     assert build.calls() == []
+
+
+def test_intel_build_needs_environment_of_this_checkout(build):
+    """Каталог есть, но окружение в нём — для репозитория в другом месте (worktree)."""
+    assert "нет окружения для Intel" in build("--intel", "--adhoc", python="")
+    assert build.calls() == [f"poetry {build.venvs} env list"]
 
 
 def test_intel_build_needs_certificate(build):
@@ -265,6 +271,20 @@ def test_intel_env_rejects_wrong_download(intel_env):
     assert intel_env.calls() == ["arch", "curl"]
     assert not intel_env.python.exists()
     assert intel_env.files() == []
+
+
+def test_intel_env_replaces_environment_for_other_processor(intel_env, tmp_path):
+    """poetry env use оставил бы прежнее окружение: версия Python в нём та же."""
+    python = intel_env.python / "bin/python3.13"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/bash\necho 3.13.18 x86_64\n")
+    python.chmod(0o755)
+    log = tmp_path / "poetry-calls"
+    poetry = f"""echo "$1 $2" >> '{log}'
+case "$1 $2" in "env list") echo old ;; "run python") echo arm64 ;; esac"""
+    assert "не для Intel" in intel_env(poetry=poetry)
+    calls = log.read_text().splitlines()
+    assert "env remove" in calls and calls.index("env remove") < calls.index("env use")
 
 
 # --- make-cert.sh: только чтение, запускать его нельзя

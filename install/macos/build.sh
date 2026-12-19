@@ -59,7 +59,9 @@ rm -rf "$RESULT" "$WORK"
 
 command -v poetry >/dev/null || fail "не найден poetry"
 # без каталога poetry молча создал бы в нём пустое окружение с обычным Python
-if $intel && [[ ! -d "$POETRY_VIRTUALENVS_PATH" ]]; then
+# (и в каталоге может быть окружение только для репозитория в другом месте)
+if $intel && { [[ ! -d "$POETRY_VIRTUALENVS_PATH" ]] \
+               || [[ -z "$(poetry env list 2>/dev/null)" ]]; }; then
     fail "нет окружения для Intel. Выполните:
 $PREPARE"
 fi
