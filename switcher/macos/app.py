@@ -76,6 +76,11 @@ class Runtime:
     focus: FocusWatcher
 
 
+def _later(seconds: float, callback: Callable[[], None]) -> None:
+    """Вызвать callback один раз в цикле главного потока."""
+    QTimer.singleShot(round(seconds * 1000), callback)
+
+
 def build_engine(home: Path) -> Runtime:
     """Собрать части, ничего не запуская: ни перехвата, ни подписок, ни запросов разрешений.
 
@@ -98,7 +103,8 @@ def build_engine(home: Path) -> Runtime:
         emitter=emitter,
         layouts=layouts,
         selection=MacSelection(emitter, layouts, AxFocus(), Pasteboard(),
-                               secure_input=tis.secure_input),
+                               secure_input=tis.secure_input, later=_later,
+                               activity=lambda: pump.activity()),
         dicts=dicts,
         rules=AppRules.load(apps, MACOS_RULES),
         exceptions=ExceptionStore(exceptions),

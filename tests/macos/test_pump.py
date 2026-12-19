@@ -191,6 +191,24 @@ def test_key_put_while_event_is_handled_blocks_fix(world):
     assert len(asked) > 1 and world.replaces == 0
 
 
+# --- счётчик действий человека
+
+
+@pytest.mark.parametrize(("item", "counted"), [
+    (Press(Key("KeyC", Act.DOWN, 10.0), frozenset({"MetaLeft"})), 1),
+    (Click(10.0), 1), (FocusChanged("com.example.other"), 1), (LayoutChanged("ru"), 1),
+    (TapLost(), 1),  # нажатия могли пройти мимо
+    (Key("KeyC", Act.UP, 10.0), 0), (Key("ShiftLeft", Act.UP, 10.0), 0),
+])
+def test_activity_counts_at_once(world, item, counted):
+    """До разбора очереди: счётчик спрашивают и во время правки."""
+    before = world.pump.activity()
+    world.pump.put(item)
+    assert world.pump.activity() == before + counted
+    world.pump.drain()
+    assert world.pump.activity() == before + counted
+
+
 # --- нажатия во время правки
 
 

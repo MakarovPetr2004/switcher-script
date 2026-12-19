@@ -44,7 +44,7 @@ class Desktop:
         self.copy_after = copy_after
         self.count = 7
         self.now = 0.0
-        self.copied_at = None
+        self.answers = []  # когда программа ответит на каждый Cmd+C
         self.typed = []
         self.combos = []
         self.pasted = []
@@ -52,7 +52,14 @@ class Desktop:
         self.reads = 0  # сколько раз читали буфер
         self.fail_on = None
         self.on_paste = lambda: None
+        self.on_save = lambda: None
         self.secure = lambda: False
+        self.activity = 0  # сколько раз человек что-то нажал
+        self.timers = []
+        self.port = MacSelection(
+            self, self, self, self, sleep=lambda seconds: self.sleep(seconds),
+            secure_input=lambda: self.secure(), activity=lambda: self.activity,
+            later=lambda seconds, callback: self.timers.append((self.now + seconds, callback)))
 
     def put(self, contents):
         self.clipboard = contents
@@ -75,7 +82,7 @@ class Desktop:
             raise OSError("тайна")
         self.combos.append(codes)
         if codes == COPY and self.selected is not None:
-            self.copied_at = self.now + self.copy_after
+            self.answers.append(self.now + self.copy_after)
             self._tick()
         if codes == PASTE:
             self.pasted.append(self.clipboard)
@@ -84,7 +91,9 @@ class Desktop:
     # pasteboard
     def save(self):
         self.reads += 1
-        return self.clipboard
+        saved = self.clipboard
+        self.on_save()
+        return saved
 
     def restore(self, saved):
         self.restored += 1
@@ -108,13 +117,24 @@ class Desktop:
         self._tick()
 
     def _tick(self):
-        if self.copied_at is not None and self.now >= self.copied_at - 1e-9:
-            self.copied_at = None
+        while self.answers and self.now >= self.answers[0] - 1e-9:
+            self.answers.pop(0)
             self.put(self.selected)
 
     def convert(self):
-        return MacSelection(self, self, self, self, sleep=self.sleep,
-                            secure_input=self.secure).convert_if_selected()
+        return self.port.convert_if_selected()
+
+    def wait(self, seconds):
+        """Цикл событий: сработают таймеры, чьё время пришло."""
+        end = self.now + seconds
+        while due := [timer for timer in self.timers if timer[0] <= end + 1e-9]:
+            timer = min(due, key=lambda timer: timer[0])
+            self.timers.remove(timer)
+            self.now = max(self.now, timer[0])
+            self._tick()
+            timer[1]()
+        self.now = end
+        self._tick()
 
 
 # --- через «Универсальный доступ»
@@ -267,6 +287,206 @@ def test_foreign_clipboard_change_is_kept():
     assert desktop.clipboard == {"text": "чужое"} and desktop.restored == 0
 
 
+@pytest.mark.parametrize("ax", ["a\tb", None])
+def test_unreadable_clipboard_is_left_alone(ax):
+    """Сохранить нечего — значит, и вернуть будет нечего: не начинаем."""
+    desktop = Desktop(ax=ax, selected={"text": "ghbdtn"})
+
+    def fail():
+        raise OSError("тайна")
+
+    desktop.on_save = fail
+    with pytest.raises(OSError):
+        desktop.convert()
+    assert desktop.combos == [] and desktop.timers == []
+    assert (desktop.clipboard, desktop.count) == (PNG, 7)
+
+
+@pytest.mark.parametrize("ax", ["a\tb", None])
+def test_foreign_change_during_save_is_kept(ax):
+    desktop = Desktop(ax=ax, selected={"text": "ghbdtn"})
+    desktop.on_save = lambda: desktop.put({"text": "чужое"})
+    assert desktop.convert() is None
+    assert desktop.combos == []
+    assert (desktop.clipboard, desktop.restored) == ({"text": "чужое"}, 0)
+
+
+# --- программа ответила на Cmd+C слишком поздно
+
+def late_desktop(copy_after=0.5):
+    desktop = Desktop(selected={"text": "ghbdtn"}, copy_after=copy_after)
+    assert desktop.convert() is None
+    assert desktop.now == pytest.approx(0.15)  # главный поток дольше не стоит
+    return desktop
+
+
+@pytest.mark.parametrize("copy_after", [0.16, 0.5, 1.1])
+def test_late_copy_is_undone(copy_after):
+    desktop = late_desktop(copy_after)
+    desktop.wait(1.5)
+    assert (desktop.clipboard, desktop.restored) == (PNG, 1)
+    assert desktop.combos == [COPY] and desktop.timers == []
+
+
+def test_watching_ends():
+    desktop = late_desktop(copy_after=5.0)
+    desktop.wait(1.1)
+    assert desktop.timers == []
+    desktop.wait(5.0)
+    assert desktop.restored == 0
+
+
+@pytest.mark.parametrize("when", [0.0, 0.3])
+def test_late_change_after_human_activity_is_kept(when):
+    """Это мог быть собственный Cmd+C человека."""
+    desktop = late_desktop()
+    desktop.wait(when)
+    desktop.activity += 1
+    desktop.wait(1.5)
+    assert (desktop.clipboard, desktop.restored) == ({"text": "ghbdtn"}, 0)
+    assert desktop.timers == []
+
+
+def test_activity_while_waiting_for_copy_counts():
+    desktop = Desktop(selected={"text": "ghbdtn"}, copy_after=0.5)
+    sleep = desktop.sleep
+
+    def press_once(seconds):
+        desktop.activity = 1
+        sleep(seconds)
+
+    desktop.sleep = press_once
+    desktop.convert()
+    desktop.wait(1.5)
+    assert desktop.restored == 0
+
+
+def test_late_change_in_secure_input_is_kept():
+    """Нажатия в защищённом вводе не видны: человек мог скопировать сам."""
+    desktop = late_desktop()
+    desktop.secure = lambda: True
+    desktop.wait(1.5)
+    assert desktop.restored == 0 and desktop.timers == []
+
+
+def test_late_copy_is_undone_after_error():
+    desktop = Desktop(selected={"text": "ghbdtn"}, copy_after=0.5)
+    sleep = desktop.sleep
+
+    def fail(seconds):
+        raise OSError("тайна")
+
+    desktop.sleep = fail
+    with pytest.raises(OSError):
+        desktop.convert()
+    desktop.sleep = sleep
+    desktop.wait(1.5)
+    assert desktop.clipboard == PNG
+
+
+def test_new_conversion_takes_over_watching():
+    """Ответ на первый Cmd+C пришёл во время второго: буфер всё равно прежний."""
+    desktop = late_desktop(copy_after=0.4)
+    desktop.wait(0.2)
+    desktop.copy_after = 0.3
+    assert desktop.convert() == "ru"
+    assert desktop.clipboard == PNG
+    desktop.wait(2)  # и ответ на второй Cmd+C
+    assert desktop.answers == [] and desktop.timers == []
+    assert desktop.clipboard == PNG
+
+
+def test_human_copy_after_taken_over_watching_is_kept():
+    desktop = late_desktop(copy_after=0.4)
+    desktop.wait(0.2)
+    assert desktop.convert() == "ru"
+    desktop.answers.clear()
+    desktop.activity += 1
+    desktop.put({"text": "скопировано человеком"})
+    desktop.wait(2)
+    assert desktop.clipboard == {"text": "скопировано человеком"}
+
+
+def test_both_late_copies_are_undone():
+    desktop = late_desktop(copy_after=0.8)
+    desktop.wait(0.2)
+    assert desktop.convert() is None
+    desktop.wait(2)
+    assert desktop.answers == [] and desktop.timers == []
+    assert (desktop.clipboard, desktop.restored) == (PNG, 2)
+
+
+def test_second_answer_over_converted_text_is_undone():
+    """Оба ответа пришли во время второго перевода, последний — уже после нашей записи."""
+    desktop = late_desktop(copy_after=0.4)
+    desktop.wait(0.2)
+    desktop.copy_after = 0.1
+    desktop.on_paste = lambda: desktop._tick()
+    assert desktop.convert() == "ru"
+    desktop.wait(2)
+    assert desktop.answers == [] and desktop.clipboard == PNG
+
+
+def test_second_late_copy_is_undone():
+    desktop = late_desktop(copy_after=5.0)
+    desktop.answers.clear()  # на первый Cmd+C программа не ответит
+    desktop.wait(0.5)
+    desktop.copy_after = 0.9
+    assert desktop.convert() is None
+    desktop.wait(2)
+    assert (desktop.clipboard, desktop.restored) == (PNG, 1)
+    assert desktop.timers == []
+
+
+def test_late_copy_is_undone_before_new_save():
+    """Ответ уже пришёл, а таймер ещё нет: за буфер человека его принять нельзя."""
+    desktop = late_desktop(copy_after=0.01 + 0.15)
+    desktop.now += 0.02
+    desktop._tick()
+    assert desktop.clipboard == {"text": "ghbdtn"}
+    desktop.copy_after = 0.0
+    assert desktop.convert() == "ru"
+    desktop.wait(2)
+    assert desktop.clipboard == PNG
+
+
+@pytest.mark.parametrize("ax", ["", "ghbdtn"])
+def test_conversion_without_clipboard_keeps_watching(ax):
+    desktop = late_desktop()
+    desktop.ax_text = ax
+    desktop.convert()
+    desktop.wait(1.5)
+    assert (desktop.clipboard, desktop.restored) == (PNG, 1)
+
+
+def test_failed_save_keeps_watching():
+    desktop = late_desktop()
+
+    def fail():
+        raise OSError("тайна")
+
+    desktop.on_save = fail
+    with pytest.raises(OSError):
+        desktop.convert()
+    desktop.wait(1.5)
+    assert (desktop.clipboard, desktop.restored) == (PNG, 1)
+
+
+def test_late_restore_error_is_logged_without_text(caplog):
+    """Исключение из таймера Qt завершило бы программу."""
+    desktop = late_desktop()
+
+    secret = "тайна"
+
+    def fail(saved):
+        raise OSError(secret)
+
+    desktop.restore = fail
+    desktop.wait(1.5)
+    assert "OSError" in caplog.text and secret not in caplog.text
+    assert desktop.timers == []
+
+
 # --- защищённый ввод
 
 @pytest.mark.parametrize("ax", ["ghbdtn", "a\tb", None])
@@ -284,6 +504,23 @@ def test_secure_input_after_copy_stops_paste():
     desktop.secure = lambda: COPY in desktop.combos
     assert desktop.convert() is None
     assert desktop.combos == [COPY] and desktop.clipboard == PNG
+
+
+@pytest.mark.parametrize("ax", ["a\tb", None])
+def test_secure_input_during_save_stops_everything(ax):
+    """Большой буфер читается долго: за это время можно перейти в поле пароля."""
+    desktop = Desktop(ax=ax, selected={"text": "ghbdtn"})
+    desktop.on_save = lambda: setattr(desktop, "secure", lambda: True)
+    assert desktop.convert() is None
+    assert desktop.combos == []
+    assert (desktop.clipboard, desktop.count) == (PNG, 7)
+
+
+def test_secure_input_during_write_stops_paste():
+    desktop = Desktop(ax="a\tb")
+    desktop.secure = lambda: desktop.count > 7
+    assert desktop.convert() is None
+    assert desktop.combos == [] and desktop.clipboard == PNG
 
 
 # --- AxFocus
@@ -417,12 +654,70 @@ def test_all_items_and_types_are_restored(board):
 
 
 def test_empty_pasteboard_is_restored_empty(board):
-    board.items = None  # так система отвечает при ошибке
     pasteboard = Pasteboard()
     saved = pasteboard.save()
     pasteboard.write("привет")
     pasteboard.restore(saved)
     assert board.items == []
+
+
+def test_read_error_is_not_empty_pasteboard(board):
+    board.items = None  # так система отвечает при ошибке
+    with pytest.raises(OSError):
+        Pasteboard().save()
+
+
+def test_item_without_readable_data_is_error(board):
+    class Unreadable:
+        def types(self):
+            return ["public.png"]
+
+        def dataForType_(self, kind):
+            return None
+
+    board.items = [make_item(PNG), Unreadable()]
+    with pytest.raises(OSError):
+        Pasteboard().save()
+
+
+def test_item_without_types_is_not_written(board):
+    board.items = [make_item({}), make_item(PNG)]
+    pasteboard = Pasteboard()
+    pasteboard.restore(pasteboard.save())
+    assert contents(board) == [PNG]
+
+
+def test_refused_type_is_logged(board, monkeypatch, caplog):
+    """Остальное вернуть всё равно; в журнале ни типа, ни данных."""
+    class Picky:
+        @classmethod
+        def alloc(cls):
+            return cls()
+
+        def init(self):
+            self.kept = {}
+            return self
+
+        def types(self):
+            return list(self.kept)
+
+        def dataForType_(self, kind):
+            return self.kept[kind]
+
+        def setData_forType_(self, data, kind):
+            if kind == "public.png":
+                return False
+            self.kept[kind] = data
+            return True
+
+    board.items = [make_item(PNG)]
+    pasteboard = Pasteboard()
+    saved = pasteboard.save()
+    monkeypatch.setattr(module, "NSPasteboardItem", Picky)
+    pasteboard.restore(saved)
+    assert contents(board) == [{"public.tiff": b"II*"}]
+    assert len(caplog.records) == 1
+    assert "public.png" not in caplog.text and "PNG-data" not in caplog.text
 
 
 def test_type_without_data_is_skipped(board):

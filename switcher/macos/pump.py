@@ -52,6 +52,7 @@ class Pump:
         self._lock = threading.Lock()  # очередь и счётчик меняются вместе
         self._queue: deque[Item] = deque()
         self._blocking = 0  # сколько событий в очереди не дают начать правку
+        self._activity = 0  # сколько таких событий пришло за всё время
 
         self._draining = False
         self._current: Item | None = None  # событие, которое разбирается
@@ -68,6 +69,13 @@ class Pump:
         with self._lock:
             self._queue.append(event)
             self._blocking += blocks
+            self._activity += blocks
+
+    def activity(self) -> int:
+        """Счётчик действий человека: растёт сразу, до разбора очереди. Модификаторы и
+        отпускания не в счёт, а смена окна и сбой перехвата — в счёт."""
+        with self._lock:
+            return self._activity
 
     def focus(self, event: FocusChanged) -> None:
         """Сменилось активное окно: встаёт в очередь за уже пришедшими нажатиями."""

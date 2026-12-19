@@ -141,6 +141,8 @@ def system(monkeypatch):
     state.selection = FakeSelectionSystem()
     monkeypatch.setattr(app, "AxFocus", lambda: state.selection)
     monkeypatch.setattr(app, "Pasteboard", lambda: state.selection)
+    state.timers = []
+    monkeypatch.setattr(app, "_later", lambda seconds, callback: state.timers.append(callback))
     real_selection = app.MacSelection
     monkeypatch.setattr(app, "MacSelection", lambda *args, **kwargs: real_selection(
         *args, sleep=state.selection.sleep, **kwargs))
@@ -281,6 +283,31 @@ def test_selection_is_not_touched_in_secure_input(system, runtime):
     runtime.focus.send(EDITOR)
     double_shift(runtime)
     assert system.posted == []
+
+
+@pytest.mark.parametrize("event", [None, "key", "focus"])
+def test_late_copy_is_undone_unless_human_acted(system, runtime, event):
+    runtime.focus.send(EDITOR)
+    double_shift(runtime)
+    assert len(system.timers) == 1
+    if event == "key":
+        type_word(runtime, "KeyC")
+    elif event == "focus":
+        runtime.focus.send(FocusChanged("com.apple.Safari"))
+    system.selection.write("ghbdtn")
+    system.timers.pop()()
+    assert system.selection.contents == ("моё" if event is None else "ghbdtn")
+    assert system.timers == []
+
+
+def test_later_uses_main_loop(qapp):
+    calls = []
+    app._later(0.01, lambda: calls.append(QThread.currentThread()))
+    assert calls == []
+    deadline = time.monotonic() + 2
+    while not calls and time.monotonic() < deadline:
+        qapp.processEvents()
+    assert calls == [qapp.thread()]
 
 
 @pytest.mark.parametrize("interrupted", [True, False])
