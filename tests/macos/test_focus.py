@@ -294,6 +294,26 @@ def test_stop_and_start_again(mac, watcher, sent):
     assert sent == [MAIL]
 
 
+def test_error_does_not_leave_callback(mac, caplog):
+    """Исключение ушло бы в Objective-C, а оттуда с сообщением в системный журнал."""
+    secret = "тайна"
+    sent = []
+
+    def on_focus(event):
+        sent.append(event)
+        if event == MAIL:
+            raise RuntimeError(secret)
+
+    watcher = FocusWatcher(on_focus)
+    watcher.start()
+    mac.activate("com.apple.mail")
+    assert "RuntimeError" in caplog.text and "in on_focus" in caplog.text
+    assert secret not in caplog.text
+    mac.activate("com.apple.Notes")
+    assert sent == [NOTES, MAIL, NOTES]
+    watcher.stop()
+
+
 def test_dropped_watcher_unsubscribes(mac, sent):
     watcher = FocusWatcher(sent.append)
     watcher.start()

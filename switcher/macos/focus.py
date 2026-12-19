@@ -24,6 +24,7 @@ from Foundation import (
 )
 
 from switcher.core.events import FocusChanged
+from switcher.core.guard import log_failure
 
 OWN_BUNDLE_ID = "net.local.mswitcher"
 RECENT_LIMIT = 50
@@ -77,9 +78,13 @@ class _FocusObserver(NSObject):
         return self
 
     def received_(self, notification):
-        handler = self._handler()
-        if handler is not None:
-            handler(notification)
+        # исключение ушло бы в Objective-C, а оттуда вместе с сообщением — в системный журнал
+        try:
+            handler = self._handler()
+            if handler is not None:
+                handler(notification)
+        except Exception as exc:
+            log_failure("ошибка смены программы", exc)
 
 
 def _subscribe(observer: _FocusObserver) -> None:
