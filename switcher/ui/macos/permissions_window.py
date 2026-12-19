@@ -1,0 +1,167 @@
+"""Окно разрешений macOS: что выдать, чтобы MSwitcher заработал."""
+
+from collections.abc import Callable, Sequence
+
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtWidgets import (
+    QGridLayout, QLabel, QLayout, QPushButton, QVBoxLayout, QWidget,
+)
+
+from switcher import APP_NAME
+from switcher.macos.permissions import Kind, Permissions
+
+TITLE = APP_NAME
+WIDTH = 720
+HEADER_HEIGHT = 130
+REFRESH_MS = 1000
+
+_ROWS: dict[Kind, str] = {
+    "accessibility": "Универсальный доступ — печатать исправление",
+    "input_monitoring": "Мониторинг ввода — видеть нажатия",
+}
+_LAYOUT_NAMES = {"us": "ABC", "ru": "Русская"}
+
+
+def _label(text: str = "", name: str = "") -> QLabel:
+    label = QLabel(text)
+    label.setObjectName(name)
+    label.setWordWrap(True)
+    if name != "title":  # у заголовка размер задаёт тема
+        label.setStyleSheet("font-size: 12pt;")
+    return label
+
+
+class PermissionRow(QWidget):
+    """Разрешение: отметка, название, а пока не выдано — «Открыть» и подсказка."""
+
+    def __init__(self, text: str, on_open: Callable[[], None]) -> None:
+        super().__init__()
+        self.mark = QLabel()
+        self.mark.setStyleSheet("font-size: 14pt; font-weight: bold;")
+        self.mark.setFixedWidth(24)
+        self.button = QPushButton("Открыть")
+        self.button.clicked.connect(lambda: on_open())
+        self.hint = _label(f"Если {APP_NAME} нет в списке, нажмите «+» "
+                           "и выберите его в «Программах»", "muted")
+        layout = QGridLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setColumnStretch(1, 1)
+        layout.addWidget(self.mark, 0, 0)
+        layout.addWidget(_label(text), 0, 1)
+        layout.addWidget(self.button, 0, 2)
+        layout.addWidget(self.hint, 1, 1)
+
+    def set_granted(self, granted: bool) -> None:
+        self.mark.setText("✓" if granted else "○")
+        self.button.setHidden(granted)
+        self.hint.setHidden(granted)
+
+
+class PermissionsWindow(QWidget):
+    """Пока видно, раз в секунду перечитывает состояние. Перехватом не управляет.
+
+    ready — всё выдано; один раз за жизнь окна. Если после этого перехват не стартовал,
+    владелец зовёт offer_restart().
+    """
+
+    ready = pyqtSignal()
+
+    def __init__(self, check: Callable[[], Permissions], request: Callable[[Kind], None],
+                 open_settings: Callable[[Kind], None],
+                 missing_layouts: Callable[[], Sequence[str]],
+                 location_ok: Callable[[], bool], restart: Callable[[], None],
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._check = check
+        self._request = request
+        self._open_settings = open_settings
+        self._missing_layouts = missing_layouts
+        self._location_ok = location_ok
+        self._tap_failed = False
+        self._ready_sent = False
+        self.setWindowTitle(TITLE)
+        self.setFixedWidth(WIDTH)
+
+        header = QLabel(APP_NAME.upper())
+        header.setObjectName("header")
+        header.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        header.setFixedHeight(HEADER_HEIGHT)
+        self.location_label = _label(
+            f"Перенесите {APP_NAME} в «Программы» и откройте оттуда", "title")
+        self.rows = {kind: PermissionRow(text, lambda kind=kind: self._open(kind))
+                     for kind, text in _ROWS.items()}
+        self.layouts_label = _label(name="danger")
+        self.restart_button = QPushButton("Перезапустить")
+        self.restart_button.clicked.connect(lambda: restart())
+
+        self.permissions_box = QWidget()
+        box = QVBoxLayout(self.permissions_box)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(16)
+        box.addWidget(_label("Чтобы исправлять слова, нужны два разрешения", "title"))
+        for row in self.rows.values():
+            box.addWidget(row)
+        box.addWidget(self.layouts_label)
+        box.addWidget(_label("Нажатия не сохраняются и никуда не отправляются"))
+        box.addWidget(_label("После второго разрешения macOS попросит перезапустить "
+                             f"{APP_NAME} — согласитесь"))
+        box.addWidget(self.restart_button, alignment=Qt.AlignmentFlag.AlignRight)
+        body = QVBoxLayout()
+        body.setContentsMargins(40, 28, 40, 28)
+        body.addWidget(self.location_label)
+        body.addWidget(self.permissions_box)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(header)
+        layout.addLayout(body)
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(REFRESH_MS)
+        self.timer.timeout.connect(self.refresh)
+
+    def refresh(self) -> None:
+        """Перечитать состояние; всё на месте — испустить ready."""
+        location_ok = self._location_ok()
+        permissions = self._check()
+        missing = self._missing_layouts()
+        self.location_label.setHidden(location_ok)
+        self.permissions_box.setVisible(location_ok)
+        for kind, row in self.rows.items():
+            row.set_granted(getattr(permissions, kind))
+        self.layouts_label.setText("\n".join(
+            f"Добавьте раскладку «{_LAYOUT_NAMES[code]}» в настройках клавиатуры"
+            for code in missing))
+        self.layouts_label.setHidden(not missing)
+        self.restart_button.setVisible(self._tap_failed and permissions.input_monitoring)
+        self._fit_height()
+        if location_ok and permissions.ok and not missing and not self._ready_sent:
+            self._ready_sent = True
+            self.ready.emit()
+
+    def offer_restart(self) -> None:
+        """Права есть, а перехват не стартовал: macOS отдаст нажатия только новому процессу."""
+        self._tap_failed = True
+        self.refresh()
+
+    def showEvent(self, event) -> None:
+        self.refresh()
+        self.timer.start()
+        super().showEvent(event)
+
+    def hideEvent(self, event) -> None:
+        self.timer.stop()
+        super().hideEvent(event)
+
+    def _open(self, kind: Kind) -> None:
+        self._request(kind)
+        self._open_settings(kind)
+
+    def _fit_height(self) -> None:
+        """Высота по содержимому: сам Qt не сжимает окно и не учитывает перенос строк."""
+        # о скрытых строках вложенные части узнают только из очереди событий, а размер нужен сейчас
+        for layout in self.findChildren(QLayout):
+            layout.invalidate()
+        for widget in (*self.rows.values(), self.permissions_box):
+            widget.updateGeometry()
+        self.setFixedHeight(self.layout().totalHeightForWidth(WIDTH))
