@@ -774,9 +774,30 @@ def test_missing_permission_opens_permissions_window(qapp, system, service, ui):
     assert system.requests == ["input_monitoring"] and system.opened == ["input_monitoring"]
     system.permissions = Permissions(True, True)
     window.refresh()  # не дожидаясь своего таймера, служба узнаёт по ready
-    assert service.listening and not window.isVisible() and ui.permissions is None
+    assert service.listening
+    assert window.isVisible() and not window.close_button.isHidden()  # «Всё готово», само не закрылось
+    window.close_button.click()
+    assert not window.isVisible()
     choose(ui, "Настройки")
-    assert ui.settings.isVisible()
+    assert ui.settings.isVisible() and not window.isVisible()
+
+
+def test_revoked_permission_is_shown_in_open_window(system, service, ui):
+    system.permissions = Permissions(True, False)
+    service.start()
+    ui.show()
+    system.permissions = Permissions(True, True)
+    ui.permissions.refresh()
+    system.permissions = Permissions(False, True)
+    ui.permissions.refresh()
+    assert ui.permissions.close_button.isHidden()
+    assert ui.permissions.rows["accessibility"].mark.text() == "○"
+
+
+def test_window_is_not_shown_when_everything_is_granted(system, service, ui):
+    service.start()
+    ui.show()
+    assert ui.permissions is None
 
 
 def test_missing_layout_opens_permissions_window(system, service, ui):
@@ -824,8 +845,8 @@ def start_on_second_attempt(tap):
     return tap.on
 
 
-def test_second_attempt_succeeds_while_window_is_shown(system, service, ui, monkeypatch):
-    """Окно само повторяет попытку через ready и от её успеха закрывается."""
+def test_second_attempt_succeeds_at_launch(system, service, ui, monkeypatch):
+    """Перехват поднялся со второго раза: просить человека не о чем, окна нет."""
     monkeypatch.setattr(FakeTap, "start", start_on_second_attempt)
     service.start()
     assert service.needs_restart
@@ -843,8 +864,23 @@ def test_second_attempt_succeeds_from_menu(system, runtime, service, ui, monkeyp
     assert service.needs_restart
     choose(ui, "Настройки")
     assert service.listening and ui.permissions is None
-    choose(ui, "Настройки")
     assert ui.settings.isVisible()
+
+
+def test_tap_failure_after_closed_window(system, runtime, service, ui, clock):
+    """Закрытое окно о новой неудаче не помнит и повторных запусков не вызывает."""
+    system.permissions = Permissions(True, False)
+    service.start()
+    ui.show()
+    system.permissions = Permissions(True, True)
+    ui.permissions.refresh()
+    ui.permissions.close_button.click()
+    runtime.tap.on = runtime.tap.works = False
+    starts = runtime.tap.starts
+    service.watch()
+    assert runtime.tap.starts == starts + 1
+    choose(ui, "Настройки")
+    assert ui.permissions.isVisible() and not ui.permissions.restart_button.isHidden()
 
 
 def test_quit_item(system, service, runtime, tmp_path, monkeypatch):
@@ -877,22 +913,23 @@ def test_failed_restart_is_explained(system, runtime, service, tmp_path, monkeyp
     ui.permissions.close()
 
 
-def test_permissions_window_is_new_after_success(system, runtime, service, ui, clock):
-    """Прежнее окно помнило бы неудачу перехвата, которой больше нет."""
+def test_window_forgets_tap_failure_after_success(system, runtime, service, ui, clock):
+    """О неудаче перехвата, которой больше нет, окно не напоминает."""
     runtime.tap.works = False
     service.start()
     ui.show()
-    first = ui.permissions
+    assert not ui.permissions.restart_button.isHidden()
     runtime.tap.works = True
     clock.now += 4  # показ окна уже потратил вторую попытку, дальше пауза
     service.watch()
-    assert ui.permissions is None
+    assert ui.permissions.isVisible() and not ui.permissions.close_button.isHidden()
+    ui.permissions.close_button.click()
     runtime.tap.on = False
     system.tis.enabled = [ABC]
     service.watch()
     choose(ui, "Настройки")
-    assert ui.permissions is not first
-    assert ui.permissions.restart_button.isHidden()
+    assert ui.permissions.isVisible()
+    assert ui.permissions.restart_button.isHidden() and ui.permissions.close_button.isHidden()
 
 
 def test_exceptions_window_uses_macos_catalog(system, service, ui, monkeypatch):

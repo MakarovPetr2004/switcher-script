@@ -44,14 +44,23 @@ class Interface:
     def show(self) -> None:
         """Показать значок, а если работать нельзя — сразу и окно разрешений."""
         self.tray.show()
-        if self._service is not None and self._service.needs_setup:
+        if self._needs_setup():
             self._open_permissions(self._service)
 
     def _open_settings(self) -> None:
-        if self._service is not None and self._service.needs_setup:
+        if self._needs_setup():
             self._open_permissions(self._service)
         else:
             present(self.settings)
+
+    def _needs_setup(self) -> bool:
+        """Нужна ли помощь человека. Перехват, который не запустился, сначала пробуем ещё раз:
+        открытое окно само уже не закроется."""
+        if self._service is None:
+            return False
+        if self._service.needs_restart:
+            self._service.watch()
+        return self._service.needs_setup
 
     def _open_permissions(self, service: Service) -> None:
         if self.permissions is None:
@@ -59,22 +68,18 @@ class Interface:
                 check=permissions.check, request=permissions.request,
                 open_settings=permissions.open_settings,
                 missing_layouts=service.missing_layouts, location_ok=lambda: service.located,
-                restart=self._restart)
+                restart=self._restart, working=lambda: service.listening)
             self.permissions.ready.connect(service.watch)  # не ждать таймера службы
-        window = self.permissions
-        present(window)
-        # только после показа: отсюда через ready перехват пробуют снова, и успех удаляет окно
-        if service.needs_restart and self.permissions is window:
-            window.offer_restart()
+        present(self.permissions)
+        if service.needs_restart:
+            self.permissions.offer_restart()
 
     def _on_changed(self, _layout: str, problem: str) -> None:
-        # заработало: окно больше не нужно, а для следующего раза годится только новое —
-        # прежнее помнит неудачу перехвата и второй раз ready не пришлёт
+        # заработало: «Всё готово» показать сразу, а закрытому окну — забыть неудачу перехвата
         if not problem and self.permissions is not None:
-            window, self.permissions = self.permissions, None
-            window.close()
-            window.deleteLater()
+            self.permissions.refresh()
 
     def _on_tap_failed(self) -> None:
-        if self.permissions is not None:
+        # закрытое окно узнает о неудаче, когда его откроют
+        if self.permissions is not None and self.permissions.isVisible():
             self.permissions.offer_restart()

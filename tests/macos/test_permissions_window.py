@@ -21,6 +21,7 @@ class System:
         self.checks = 0
         self.calls = []
         self.restarts = True
+        self.working = False
 
     def check(self):
         self.checks += 1
@@ -47,6 +48,7 @@ def make_window(system):
         missing_layouts=lambda: system.missing,
         location_ok=lambda: system.location,
         restart=system.restart,
+        working=lambda: system.working,
     )
     window.emitted = []
     window.ready.connect(lambda: window.emitted.append(True))
@@ -93,6 +95,76 @@ def test_window_marks_granted_permission(window, system):
     window.refresh()
     assert granted.mark.text() == "○"
     assert not granted.button.isHidden() and not granted.hint.isHidden()
+
+
+def test_window_shows_all_done_and_waits_for_human(window, system):
+    """Человек мог ещё не закончить в системных настройках: само окно не закрывается."""
+    window.show()
+    system.grant()
+    window.refresh()
+    assert window.close_button.isHidden()  # права есть, а перехват ещё не работает
+    system.working = True
+    window.refresh()
+    assert window.isVisible()
+    assert visible_texts(window) == [
+        "MSWITCHER", "Всё готово",
+        "✓", "Универсальный доступ — печатать исправление",
+        "✓", "Мониторинг ввода — видеть нажатия",
+        "Нажатия не сохраняются и никуда не отправляются",
+        "Если macOS предложит перезапустить MSwitcher, согласитесь",
+    ]
+    assert window.close_button.text() == "Закрыть"
+    window.close_button.click()
+    assert not window.isVisible() and not window.timer.isActive()
+
+
+@pytest.mark.parametrize("lost", ["accessibility", "input_monitoring", "layout", "location", "tap"])
+def test_done_window_returns_to_usual_look(window, system, lost):
+    system.grant()
+    system.working = True
+    window.refresh()
+    assert not window.close_button.isHidden()
+    if lost == "layout":
+        system.missing = ["ru"]
+    elif lost == "location":
+        system.location = False
+    elif lost == "tap":
+        system.working = False
+    else:
+        system.grant(**{lost: False})
+    window.refresh()
+    assert not window.close_button.isVisibleTo(window)
+    texts = visible_texts(window)
+    assert "Всё готово" not in texts
+    if lost != "location":
+        assert "Чтобы исправлять слова, нужны два разрешения" in texts
+
+
+def test_success_forgets_failed_restart(window, system):
+    system.grant()
+    system.restarts = False
+    window.offer_restart()
+    window.restart_button.click()
+    system.working = True
+    window.refresh()
+    assert window.restart_button.isHidden() and window.restart_hint.isHidden()
+    system.working = False
+    window.refresh()
+    assert window.restart_button.isHidden()  # о новой неудаче ещё не сообщали
+
+
+def test_ready_is_emitted_again_after_success(window, system):
+    system.grant()
+    window.refresh()
+    system.working = True
+    window.refresh()
+    assert window.emitted == [True]
+    system.working = False
+    system.grant(accessibility=False)
+    window.refresh()
+    system.grant()
+    window.refresh()
+    assert window.emitted == [True, True]
 
 
 @pytest.mark.parametrize("kind", ["accessibility", "input_monitoring"])

@@ -60,10 +60,13 @@ class PermissionRow(QWidget):
 class PermissionsWindow(QWidget):
     """Пока видно, раз в секунду перечитывает состояние. Перехватом не управляет.
 
-    ready — всё выдано; один раз за жизнь окна. Если после этого перехват не стартовал,
-    владелец зовёт offer_restart(). Предложение действует, пока не пропадёт «Мониторинг ввода»;
-    после новой неудачи владелец зовёт offer_restart() снова. Перехват заработал, а окно нужно
-    показать ещё раз — владелец создаёт его заново.
+    ready — всё выдано, а перехват ещё не работает; один раз, пока он не заработает. Если после
+    этого перехват не стартовал, владелец зовёт offer_restart(). Предложение действует, пока
+    перехват не заработает или не пропадёт «Мониторинг ввода»; после новой неудачи владелец
+    зовёт offer_restart() снова.
+
+    working — работает ли перехват. Тогда окно пишет «Всё готово», но само не закрывается:
+    macOS отвечает «доступ есть» раньше, чем человек закончит в системных настройках.
 
     restart возвращает False, если перезапустить не вышло: окно просит сделать это руками.
     """
@@ -74,6 +77,7 @@ class PermissionsWindow(QWidget):
                  open_settings: Callable[[Kind], None],
                  missing_layouts: Callable[[], Sequence[str]],
                  location_ok: Callable[[], bool], restart: Callable[[], bool],
+                 working: Callable[[], bool],
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._check = check
@@ -82,6 +86,7 @@ class PermissionsWindow(QWidget):
         self._restart = restart
         self._missing_layouts = missing_layouts
         self._location_ok = location_ok
+        self._working = working
         self._tap_failed = False
         self._restart_failed = False
         self._ready_sent = False
@@ -100,20 +105,24 @@ class PermissionsWindow(QWidget):
         self.restart_button = QPushButton("Перезапустить")
         self.restart_button.clicked.connect(self._on_restart)
         self.restart_hint = _label(f"Закройте {APP_NAME} и откройте его снова", "danger")
+        self.title_label = _label(name="title")
+        self.restart_note = _label()
+        self.close_button = QPushButton("Закрыть")
+        self.close_button.clicked.connect(self.close)
 
         self.permissions_box = QWidget()
         box = QVBoxLayout(self.permissions_box)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(16)
-        box.addWidget(_label("Чтобы исправлять слова, нужны два разрешения", "title"))
+        box.addWidget(self.title_label)
         for row in self.rows.values():
             box.addWidget(row)
         box.addWidget(self.layouts_label)
         box.addWidget(_label("Нажатия не сохраняются и никуда не отправляются"))
-        box.addWidget(_label("После второго разрешения macOS попросит перезапустить "
-                             f"{APP_NAME} — согласитесь"))
+        box.addWidget(self.restart_note)
         box.addWidget(self.restart_hint)
         box.addWidget(self.restart_button, alignment=Qt.AlignmentFlag.AlignRight)
+        box.addWidget(self.close_button, alignment=Qt.AlignmentFlag.AlignRight)
         body = QVBoxLayout()
         body.setContentsMargins(40, 28, 40, 28)
         body.addWidget(self.location_label)
@@ -134,13 +143,13 @@ class PermissionsWindow(QWidget):
         self._shown_timer.timeout.connect(self.refresh)
 
     def refresh(self) -> None:
-        """Перечитать состояние; всё на месте — испустить ready."""
+        """Перечитать состояние; осталось запустить перехват — испустить ready."""
         if self._update_state() and not self._ready_sent:
             self._ready_sent = True
             self.ready.emit()
 
     def _update_state(self) -> bool:
-        """Перечитать и показать состояние; True — всё на месте."""
+        """Перечитать и показать состояние; True — всё на месте, но перехват не работает."""
         location_ok = self._location_ok()
         permissions = self._check()
         missing = self._missing_layouts()
@@ -152,13 +161,23 @@ class PermissionsWindow(QWidget):
             f"Добавьте раскладку «{LAYOUT_NAMES[code]}» в настройках клавиатуры"
             for code in missing))
         self.layouts_label.setHidden(not missing)
-        if not permissions.input_monitoring:
-            # право выдадут заново — прежние неудачи ничего не значат
+        granted = location_ok and permissions.ok and not missing
+        done = granted and self._working()
+        self.title_label.setText(
+            "Всё готово" if done else "Чтобы исправлять слова, нужны два разрешения")
+        self.restart_note.setText(
+            f"Если macOS предложит перезапустить {APP_NAME}, согласитесь" if done else
+            f"После второго разрешения macOS попросит перезапустить {APP_NAME} — согласитесь")
+        self.close_button.setVisible(done)
+        if done:
+            self._ready_sent = False
+        if done or not permissions.input_monitoring:
+            # заработало или право выдадут заново — прежние неудачи ничего не значат
             self._tap_failed = self._restart_failed = False
         self.restart_button.setVisible(self._tap_failed)
         self.restart_hint.setVisible(self._restart_failed)
         self._fit_height()
-        return location_ok and permissions.ok and not missing
+        return granted and not done
 
     def offer_restart(self) -> None:
         """Права есть, а перехват не стартовал: macOS отдаст нажатия только новому процессу."""
