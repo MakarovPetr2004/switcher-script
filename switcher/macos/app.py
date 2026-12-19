@@ -109,6 +109,8 @@ def build_engine(home: Path) -> Runtime:
         state=StateStore(state),
         table=layouts.table(),
         may_edit=lambda: pump.may_edit(),
+        # стёр старый текст и печатает новый: первое слово исправляем, как и остальные
+        skip_after_unseen_erase=False,
     )
     pump = Pump(engine, layouts, tis.secure_input)
     wake = _Wake(lambda: pump.drain())

@@ -50,6 +50,7 @@ class Engine:
         state: StateStore,
         table: KeyTable = PC_TABLE,
         may_edit: Callable[[], bool] = lambda: True,
+        skip_after_unseen_erase: bool = True,
     ) -> None:
         self._emitter = emitter
         self._layouts = layouts
@@ -62,7 +63,8 @@ class Engine:
         # можно ли начать правку сейчас: спрашиваем один раз на правку, до смены раскладки
         self._may_edit = may_edit
 
-        self._tracker = WordTracker()
+        # False — исправлять и слово, перед которым стёрли текст, набранный не при нас
+        self._tracker = WordTracker(skip_after_unseen_erase)
         self._taps = TapDetector()
         self._focus = FocusChanged("")  # окно ещё не известно — пустой класс
         self._mode = rules.mode_for("")

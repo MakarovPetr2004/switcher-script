@@ -163,6 +163,27 @@ def test_unknown_prefix_survives_erasing_own_letters():
     assert tr.feed_key("Space", False, "us").skip is True
 
 
+def test_word_after_unseen_erase_is_plain_when_allowed():
+    tr = WordTracker(skip_after_unseen_erase=False)
+    tr.feed_key("Backspace", False, "us")
+    assert tr.erased_since_end == 1  # стирание считается и здесь
+    feed_all(tr, GHBDTN)
+    end = tr.feed_key("Space", False, "us")
+    assert len(end.word) == 6 and end.skip is False
+
+
+def test_lost_position_survives_allowed_unseen_erase():
+    tr = WordTracker(skip_after_unseen_erase=False)
+    tr.mark_unknown()
+    tr.feed_key("Backspace", False, "us")
+    feed_all(tr, GHBDTN)
+    assert tr.feed_key("Space", False, "us").skip is True
+    tr.feed_key("Backspace", False, "us")  # стёрт пробел: слово вернулось вместе с меткой
+    assert tr.feed_key("Space", False, "us").skip is True
+    feed_all(tr, GHBDTN)
+    assert tr.feed_key("Space", False, "us").skip is False
+
+
 def test_reset_clears_unknown_prefix():
     tr = WordTracker()
     tr.feed_key("Backspace", False, "us")

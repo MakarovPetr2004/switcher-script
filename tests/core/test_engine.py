@@ -474,6 +474,21 @@ def test_word_after_backspace_past_known_text_not_autocorrected(tmp_path):
     assert h.port.calls == AUTOFIX
 
 
+def test_word_after_unseen_erase_autocorrected_when_allowed(tmp_path):
+    h = Harness(tmp_path, skip_after_unseen_erase=False)
+    h.type(["Backspace"])
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == AUTOFIX
+
+
+def test_lost_position_not_autocorrected_when_unseen_erase_allowed(tmp_path):
+    h = Harness(tmp_path, skip_after_unseen_erase=False)
+    h.engine.lose_position()
+    h.type(["Backspace"])
+    h.type(GHBDTN + ["Space"])
+    assert h.port.calls == []
+
+
 def test_repeat_backspace_erases_in_tracker(tmp_path):
     h = Harness(tmp_path)
     h.type(GHBDTN + ["KeyQ", "KeyQ"])

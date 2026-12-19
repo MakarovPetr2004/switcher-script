@@ -16,22 +16,26 @@ _MODIFIERS = frozenset({
 @dataclass(frozen=True)
 class WordEnd:
     """Слово завершено пробелом. skip — не автоисправлять: человек сам перевёл его
-    двойным тапом или слева от него текст, которого трекер не знает."""
+    двойным тапом или трекер не знает, что слева от него (см. WordTracker)."""
 
     word: list[TypedKey]
     skip: bool = False
 
 
 class WordTracker:
-    def __init__(self) -> None:
+    """skip_after_unseen_erase — не автоисправлять слово, перед которым Backspace'ом стёрли
+    текст, которого трекер не видел. Слово после mark_unknown пропускается при любом значении."""
+
+    def __init__(self, skip_after_unseen_erase: bool = True) -> None:
+        self._skip_after_unseen_erase = skip_after_unseen_erase
         self.reset()
 
     def reset(self) -> None:
         self.current: list[TypedKey] = []
         self.last_word: list[TypedKey] = []
         self.erased_since_end = 0
-        # флаги слов: сконвертировано вручную; слева неизвестный текст (Backspace за край,
-        # потерянное место курсора)
+        # флаги слов: сконвертировано вручную; слева неизвестный текст (потерянное место
+        # курсора, а при skip_after_unseen_erase — и Backspace за край)
         self._manual = self._last_manual = False
         self._unknown = self._last_unknown = False
 
@@ -85,7 +89,8 @@ class WordTracker:
                 self._manual, self._unknown = self._last_manual, self._last_unknown
                 self.last_word = []
                 self._last_manual = self._last_unknown = False
-            else:  # стёрт текст, которого трекер не видел: начало слова неизвестно
+            elif self._skip_after_unseen_erase:
+                # стёрт текст, которого трекер не видел: начало слова неизвестно
                 self._unknown = True
             return None
         if code in PRINTABLE_CODES:

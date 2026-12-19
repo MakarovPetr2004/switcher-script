@@ -163,6 +163,14 @@ def test_word_is_fixed_after_wake_up(qapp, system, runtime):
     assert system.tis.selected == RU
 
 
+def test_word_after_unseen_erase_is_fixed(system, runtime):
+    """Человек стёр старый текст и начал печатать: первое слово исправляется."""
+    runtime.focus.send(EDITOR)
+    type_word(runtime, "Backspace", *GHBDTN, "Space")
+    runtime.pump.drain()
+    assert text(system.posted) == "привет"
+
+
 def test_queue_is_drained_in_main_thread(qapp, runtime, monkeypatch):
     threads = []
     monkeypatch.setattr(runtime.pump, "drain", lambda: threads.append(QThread.currentThread()))
