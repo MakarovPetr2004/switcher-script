@@ -5,6 +5,7 @@ description = "Keyboard layout converter for Wayland (QWERTY <-> ЙЦУКЕН)"
 authors = [
     {name = "n1"}
 ]
+license = "GPL-3.0-only"
 requires-python = "^3.12"
 dependencies = [
     "dbus-fast (>=5.2.0,<6.0.0) ; sys_platform == 'linux'",

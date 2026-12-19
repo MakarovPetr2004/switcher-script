@@ -7,24 +7,28 @@ import runpy
 import shutil
 import subprocess
 import sys
+import tomllib
 import types
+import zipfile
 from pathlib import Path
 
 import pytest
+
+from switcher import __version__
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL = ROOT / "install" / "macos"
 SECRET = "тайна"
 
 
-@pytest.mark.parametrize("name", ["build.sh", "make-cert.sh"])
+@pytest.mark.parametrize("name", ["build.sh", "make-cert.sh", "package.sh"])
 def test_scripts_parse(name):
     script = INSTALL / name
     assert os.access(script, os.X_OK)
     subprocess.run(["/bin/bash", "-n", str(script)], check=True)
 
 
-@pytest.mark.parametrize("name", ["build.sh", "make-cert.sh"])
+@pytest.mark.parametrize("name", ["build.sh", "make-cert.sh", "package.sh"])
 def test_variables_are_separated_from_russian_text(name):
     """bash 3.2 из macOS считает байты кириллицы и кавычек продолжением имени: $NAME»."""
     text = (INSTALL / name).read_text()
@@ -199,3 +203,165 @@ def test_default_copy_is_not_in_icloud_folder():
     text = (INSTALL / "make-cert.sh").read_text()
     assert 'default_copy="$HOME/MSwitcher-Signing.p12"' in text
     assert "iCloud" in text
+
+
+# --- package.sh: настоящие git и ditto во временном репозитории, codesign подставной
+
+
+SIGNED = "Identifier=net.local.mswitcher\nAuthority=MSwitcher Signing"
+ADHOC = "Identifier=net.local.mswitcher\nSignature=adhoc"
+
+
+@pytest.fixture
+def package(tmp_path):
+    """Репозиторий с копией package.sh, версией 1.2.3 и «собранным» приложением."""
+    root = tmp_path / "repo"
+    files = {
+        "install/macos/package.sh": (INSTALL / "package.sh").read_text(),
+        "switcher/__init__.py": '"""Пакет."""\n\n__version__ = "1.2.3"\nAPP_NAME = "MSwitcher"\n',
+        ".gitignore": "dist/\n",
+    }
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    env = {**os.environ, "PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path),
+           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t",
+                        *args], check=True, capture_output=True, env=env)
+
+    def make_app(version="1.2.3"):
+        contents = root / "dist/MSwitcher.app/Contents"
+        (contents / "MacOS").mkdir(parents=True, exist_ok=True)
+        (contents / "MacOS/MSwitcher").write_text("программа")
+        (contents / "MacOS/MSwitcher").chmod(0o755)
+        with (contents / "Info.plist").open("wb") as file:
+            plistlib.dump({"CFBundleShortVersionString": version}, file)
+
+    def run(*args, signature=SIGNED, valid=True):
+        stub = bin_dir / "codesign"
+        # как настоящий: сведения о подписи идут в stderr
+        stub.write_text("#!/bin/bash\ncase \"$*\" in\n"
+                        f"    *--verify*) exit {0 if valid else 1} ;;\n"
+                        f"    *) cat >&2 <<'END'\n{signature}\nEND\n    ;;\nesac\n")
+        stub.chmod(0o755)
+        return subprocess.run(["/bin/bash", str(root / "install/macos/package.sh"), *args],
+                              capture_output=True, text=True, env=env, timeout=30)
+
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-q", "-m", "начало")
+    make_app()
+    run.root, run.git, run.make_app = root, git, make_app
+    run.archives = lambda: sorted(path.name for path in (root / "dist").iterdir()
+                                  if path.name != "MSwitcher.app")
+    return run
+
+
+def rejected(package, reason, **options):
+    result = package(**options)
+    assert result.returncode != 0
+    assert reason in result.stderr
+    assert package.archives() == []
+
+
+def test_package_makes_two_archives(package):
+    result = package()
+    assert result.returncode == 0, result.stderr
+    assert package.archives() == ["MSwitcher-1.2.3-src.zip", "MSwitcher-1.2.3.zip"]
+    with zipfile.ZipFile(package.root / "dist/MSwitcher-1.2.3.zip") as archive:
+        program = archive.getinfo("MSwitcher.app/Contents/MacOS/MSwitcher")
+        assert program.external_attr >> 16 & 0o111  # право на запуск уцелело
+    with zipfile.ZipFile(package.root / "dist/MSwitcher-1.2.3-src.zip") as archive:
+        names = archive.namelist()
+    assert "MSwitcher-1.2.3/switcher/__init__.py" in names
+    assert not [name for name in names if "dist/" in name]
+
+
+def test_package_reads_real_version(package):
+    """Та же строка, что в настоящем switcher/__init__.py, а не только в подставном."""
+    shutil.copy(ROOT / "switcher/__init__.py", package.root / "switcher/__init__.py")
+    package.git("commit", "-q", "--allow-empty", "-am", "версия")
+    package.make_app(__version__)
+    assert package().returncode == 0
+    assert f"MSwitcher-{__version__}.zip" in package.archives()
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_package_rejects_uncommitted_changes(package, staged):
+    with (package.root / "switcher/__init__.py").open("a") as file:
+        file.write("# правка\n")
+    if staged:
+        package.git("add", "switcher/__init__.py")
+    rejected(package, "незакоммиченные")
+
+
+def test_package_ignores_untracked_files(package):
+    (package.root / "план.md").write_text("черновик")
+    assert package().returncode == 0
+    with zipfile.ZipFile(package.root / "dist/MSwitcher-1.2.3-src.zip") as archive:
+        assert not [name for name in archive.namelist() if name.endswith(".md")]
+
+
+def test_package_needs_repository(package):
+    """Из распакованного архива исходников второй такой архив не сделать."""
+    shutil.rmtree(package.root / ".git")
+    rejected(package, "git")
+
+
+def test_package_needs_app(package):
+    shutil.rmtree(package.root / "dist/MSwitcher.app")
+    rejected(package, "build.sh")
+
+
+def test_package_rejects_broken_signature(package):
+    rejected(package, "подпис", valid=False)
+
+
+def test_package_rejects_adhoc_signature(package):
+    rejected(package, "временная", signature=ADHOC)
+
+
+def test_package_rejects_app_of_other_version(package):
+    package.make_app("1.2.2")
+    rejected(package, "1.2.2")
+
+
+def test_failed_package_leaves_no_old_archives(package):
+    assert package().returncode == 0
+    rejected(package, "временная", signature=ADHOC)
+
+
+def test_package_rejects_arguments(package):
+    result = package("--force")
+    assert result.returncode != 0 and "аргумент" in result.stderr
+
+
+# --- инструкция и лицензия
+
+
+def test_readme_names_permissions_and_rivals():
+    text = (INSTALL / "README.md").read_text()
+    for name in ("Универсальный доступ", "Мониторинг ввода", "Caramba", "Punto Switcher"):
+        assert name in text
+
+
+def test_readme_agrees_with_build():
+    text = (INSTALL / "README.md").read_text()
+    lowest = re.search(r'LOWEST_MACOS="(\d+)', (INSTALL / "build.sh").read_text())[1]
+    assert f"macOS {lowest} " in text
+    with (INSTALL / "entitlements.plist").open("rb") as file:
+        for key in plistlib.load(file):
+            assert key in text
+
+
+def test_license_is_gpl3():
+    lines = (ROOT / "LICENSE").read_text().splitlines()
+    assert len(lines) == 674
+    assert lines[0].strip() == "GNU GENERAL PUBLIC LICENSE"
+    assert lines[1].strip() == "Version 3, 29 June 2007"
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    assert project["license"] == "GPL-3.0-only"

@@ -1,5 +1,8 @@
 # Установка MSwitcher — автопереключателя раскладки
 
+Здесь — установка на Linux (Arch, KDE Plasma). Для Mac — отдельная инструкция:
+[macos/README.md](macos/README.md).
+
 Две части, ставить по порядку.
 
 ## 1. Root-часть — `Makefile`
