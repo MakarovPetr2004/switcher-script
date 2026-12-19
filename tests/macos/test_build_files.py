@@ -306,6 +306,25 @@ def test_package_ignores_untracked_files(package):
         assert not [name for name in archive.namelist() if name.endswith(".md")]
 
 
+def test_package_leaves_out_internal_documents(package):
+    """Спеки, планы и PRD друзьям не отдаём, а лицензию, инструкции и сборку — обязательно."""
+    kept = ["LICENSE", "install/README.md", "install/macos/README.md", "switcher/docs/a.py"]
+    dropped = ["docs/superpowers/specs/a.md", "plans/b.md", "PRD.md"]
+    for name in kept + dropped:
+        (package.root / name).parent.mkdir(parents=True, exist_ok=True)
+        (package.root / name).write_text("текст")
+    if (ROOT / ".gitattributes").exists():
+        shutil.copy(ROOT / ".gitattributes", package.root)
+    package.git("add", ".")
+    package.git("commit", "-q", "-m", "документы")
+    result = package()
+    assert result.returncode == 0, result.stderr
+    with zipfile.ZipFile(package.root / "dist/MSwitcher-1.2.3-src.zip") as archive:
+        names = {name.removeprefix("MSwitcher-1.2.3/") for name in archive.namelist()}
+    assert {*kept, "install/macos/package.sh"} <= names
+    assert not [name for name in names if name.startswith(("docs", "plans", "PRD"))]
+
+
 def test_package_needs_repository(package):
     """Из распакованного архива исходников второй такой архив не сделать."""
     shutil.rmtree(package.root / ".git")

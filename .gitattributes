@@ -1,0 +1,4 @@
+# Внутренние документы: в репозитории они есть, в архив исходников (install/macos/package.sh) не идут
+/docs export-ignore
+/plans export-ignore
+/PRD.md export-ignore
