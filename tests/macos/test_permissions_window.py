@@ -181,6 +181,28 @@ def test_ready_receiver_may_close_window(window, system):
     assert not window.timer.isActive()
 
 
+def test_ready_on_show_may_close_window(window, system):
+    """Всё выдано ещё до показа: закрытое получателем окно права больше не опрашивает."""
+    window.ready.connect(window.close)
+    system.grant()
+    window.show()
+    assert window.emitted == [True]
+    assert not window.isVisible()
+    assert not window.timer.isActive()
+
+
+def test_lost_permission_cancels_restart_offer(window, system):
+    system.grant()
+    window.offer_restart()
+    system.grant(input_monitoring=False)
+    window.refresh()
+    system.grant()  # право вернули: о новой неудаче перехвата ещё не сообщали
+    window.refresh()
+    assert window.restart_button.isHidden()
+    window.offer_restart()
+    assert not window.restart_button.isHidden()
+
+
 def test_long_texts_fit(window, system):
     system.missing = ["us", "ru"]
     window.show()

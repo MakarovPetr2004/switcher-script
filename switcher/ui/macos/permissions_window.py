@@ -61,7 +61,9 @@ class PermissionsWindow(QWidget):
     """Пока видно, раз в секунду перечитывает состояние. Перехватом не управляет.
 
     ready — всё выдано; один раз за жизнь окна. Если после этого перехват не стартовал,
-    владелец зовёт offer_restart().
+    владелец зовёт offer_restart(). Предложение действует, пока не пропадёт «Мониторинг ввода»;
+    после новой неудачи владелец зовёт offer_restart() снова. Перехват заработал, а окно нужно
+    показать ещё раз — владелец создаёт его заново.
     """
 
     ready = pyqtSignal()
@@ -133,7 +135,9 @@ class PermissionsWindow(QWidget):
             f"Добавьте раскладку «{_LAYOUT_NAMES[code]}» в настройках клавиатуры"
             for code in missing))
         self.layouts_label.setHidden(not missing)
-        self.restart_button.setVisible(self._tap_failed and permissions.input_monitoring)
+        if not permissions.input_monitoring:
+            self._tap_failed = False  # право выдадут заново — прежняя неудача ничего не значит
+        self.restart_button.setVisible(self._tap_failed)
         self._fit_height()
         if location_ok and permissions.ok and not missing and not self._ready_sent:
             self._ready_sent = True
@@ -145,8 +149,9 @@ class PermissionsWindow(QWidget):
         self.refresh()
 
     def showEvent(self, event) -> None:
-        self.refresh()
+        # таймер раньше refresh: получатель ready может закрыть окно, и hideEvent его остановит
         self.timer.start()
+        self.refresh()
         super().showEvent(event)
 
     def hideEvent(self, event) -> None:
