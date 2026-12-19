@@ -121,9 +121,20 @@ class PermissionsWindow(QWidget):
         self.timer = QTimer(self)
         self.timer.setInterval(REFRESH_MS)
         self.timer.timeout.connect(self.refresh)
+        # дочерний таймер, а не QTimer.singleShot: удалится вместе с окном
+        self._shown_timer = QTimer(self)
+        self._shown_timer.setSingleShot(True)
+        self._shown_timer.setInterval(0)
+        self._shown_timer.timeout.connect(self.refresh)
 
     def refresh(self) -> None:
         """Перечитать состояние; всё на месте — испустить ready."""
+        if self._update_state() and not self._ready_sent:
+            self._ready_sent = True
+            self.ready.emit()
+
+    def _update_state(self) -> bool:
+        """Перечитать и показать состояние; True — всё на месте."""
         location_ok = self._location_ok()
         permissions = self._check()
         missing = self._missing_layouts()
@@ -139,9 +150,7 @@ class PermissionsWindow(QWidget):
             self._tap_failed = False  # право выдадут заново — прежняя неудача ничего не значит
         self.restart_button.setVisible(self._tap_failed)
         self._fit_height()
-        if location_ok and permissions.ok and not missing and not self._ready_sent:
-            self._ready_sent = True
-            self.ready.emit()
+        return location_ok and permissions.ok and not missing
 
     def offer_restart(self) -> None:
         """Права есть, а перехват не стартовал: macOS отдаст нажатия только новому процессу."""
@@ -149,13 +158,16 @@ class PermissionsWindow(QWidget):
         self.refresh()
 
     def showEvent(self, event) -> None:
-        # таймер раньше refresh: получатель ready может закрыть окно, и hideEvent его остановит
+        # ready здесь испускать нельзя: закрытое отсюда окно Qt всё равно покажет на экране.
+        # Поэтому сейчас только вид, а refresh — сразу после показа, с заново прочитанным состоянием
         self.timer.start()
-        self.refresh()
+        self._shown_timer.start()
+        self._update_state()
         super().showEvent(event)
 
     def hideEvent(self, event) -> None:
         self.timer.stop()
+        self._shown_timer.stop()
         super().hideEvent(event)
 
     def _open(self, kind: Kind) -> None:

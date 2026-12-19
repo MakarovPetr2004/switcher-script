@@ -1,4 +1,5 @@
 import pytest
+from PyQt6 import sip
 from PyQt6.QtCore import QCoreApplication, QEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QLabel
@@ -33,8 +34,7 @@ def system():
     return System()
 
 
-@pytest.fixture
-def window(qapp, system):
+def make_window(system):
     window = PermissionsWindow(
         check=system.check,
         request=lambda kind: system.calls.append(("request", kind)),
@@ -45,6 +45,12 @@ def window(qapp, system):
     )
     window.emitted = []
     window.ready.connect(lambda: window.emitted.append(True))
+    return window
+
+
+@pytest.fixture
+def window(qapp, system):
+    window = make_window(system)
     yield window
     window.close()
     window.deleteLater()
@@ -186,9 +192,57 @@ def test_ready_on_show_may_close_window(window, system):
     window.ready.connect(window.close)
     system.grant()
     window.show()
+    QCoreApplication.processEvents()
     assert window.emitted == [True]
     assert not window.isVisible()
+    assert not window.windowHandle().isVisible()  # закрытое внутри showEvent осталось бы на экране
     assert not window.timer.isActive()
+
+
+def test_ready_waits_until_window_is_shown(window, system):
+    system.grant()
+    window.show()
+    assert window.emitted == []
+    assert window.rows["accessibility"].mark.text() == "✓"  # вид готов уже к показу
+    QCoreApplication.processEvents()
+    assert window.emitted == [True]
+
+
+def test_hidden_before_ready_emits_on_next_show(window, system):
+    system.grant()
+    window.show()
+    window.hide()
+    QCoreApplication.processEvents()
+    assert window.emitted == []
+    window.show()
+    QCoreApplication.processEvents()
+    assert window.emitted == [True]
+
+
+def test_permission_lost_before_ready(window, system):
+    system.grant()
+    window.show()
+    system.grant(accessibility=False)
+    QCoreApplication.processEvents()
+    assert window.emitted == []
+    assert window.rows["accessibility"].mark.text() == "○"
+    system.grant()
+    window.refresh()
+    assert window.emitted == [True]
+
+
+@pytest.mark.usefixtures("qapp")
+def test_window_deleted_before_ready(system, monkeypatch):
+    errors = []
+    monkeypatch.setattr("sys.excepthook", lambda *args: errors.append(args))
+    window = make_window(system)
+    emitted = window.emitted
+    system.grant()
+    window.show()
+    sip.delete(window)
+    QCoreApplication.processEvents()
+    assert emitted == []
+    assert errors == []
 
 
 def test_lost_permission_cancels_restart_offer(window, system):
