@@ -353,8 +353,10 @@ def test_start_after_loop_died(quartz, make, caplog):
     assert not quartz.threads[0].is_alive()
     assert got == [TapLost()]
     assert len(caplog.records) == 1
+    assert not item.listening()
     quartz.finished = False
     assert item.start() is True
+    assert item.listening()
     assert len(quartz.created) == 2
 
 

@@ -251,7 +251,7 @@ class EventTap:
 
     def start(self) -> bool:
         """Начать слушать; False — нет разрешения или поток не поднялся."""
-        if self._session is not None and self._session.listening():
+        if self.listening():
             return True
         session = _Session(self._sink, self._clock)
         if not session.start():
@@ -259,6 +259,10 @@ class EventTap:
             return False
         self._session = session
         return True
+
+    def listening(self) -> bool:
+        """Слушает ли сейчас; поток мог закончиться и сам, без stop()."""
+        return self._session is not None and self._session.listening()
 
     def stop(self) -> None:
         session, self._session = self._session, None

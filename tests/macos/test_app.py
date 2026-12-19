@@ -1,0 +1,449 @@
+import logging
+import stat
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+from PyQt6.QtCore import QCoreApplication, QEvent, QThread
+from PyQt6.QtWidgets import QApplication
+
+from switcher.core.events import Act, FocusChanged, Key, LayoutChanged
+from switcher.core.keymap import PC_TABLE
+from switcher.macos import app, permissions
+from switcher.macos.permissions import Permissions
+from switcher.macos.tap import Press, TapLost
+
+ABC, US = "com.apple.keylayout.ABC", "com.apple.keylayout.US"
+RU = "com.apple.keylayout.Russian"
+GHBDTN = [f"Key{c}" for c in "GHBDTN"]
+EDITOR = FocusChanged("org.telegram.desktop")
+SECRET = "тайна"
+
+
+class FakeTis:
+    """Вместо switcher.macos.tis: живая раскладка не читается и не меняется."""
+
+    def __init__(self):
+        self.enabled = [ABC, US, RU]
+        self.selected = ABC
+        self.secure = False
+        self.tables = {US: {"KeyA": ("z", "Z")}}
+        self.callback = None
+        self.subscribed = False
+
+    def current_id(self):
+        return self.selected
+
+    def enabled_ids(self):
+        return list(self.enabled)
+
+    def select(self, source_id):
+        self.selected = source_id
+
+    def symbols(self, source_id):
+        return self.tables.get(source_id, {})
+
+    def secure_input(self):
+        return self.secure
+
+    def observe(self, callback):
+        self.callback, self.subscribed = callback, True
+        return SimpleNamespace(stop=lambda: setattr(self, "subscribed", False))
+
+    def change(self, source_id):
+        self.selected = source_id
+        self.callback()
+
+
+class FakeTap:
+    def __init__(self, sink):
+        self.sink = sink
+        self.on = False
+        self.works = True
+        self.starts = 0
+
+    def listening(self):
+        return self.on
+
+    def start(self):
+        self.starts += 1
+        self.on = self.works
+        return self.on
+
+    def stop(self):
+        self.on = False
+
+
+class FakeFocus:
+    def __init__(self, on_focus):
+        self.send = on_focus
+        self.on = False
+
+    def start(self):
+        self.on = True
+        self.send(EDITOR)
+
+    def stop(self):
+        self.on = False
+
+
+class FakeDict:
+    def __init__(self, *words):
+        self.words = words
+
+    def check(self, word):
+        return word.lower() in self.words
+
+
+@pytest.fixture
+def system(monkeypatch):
+    """Всё, чем приложение касается системы, подменено."""
+    state = SimpleNamespace(
+        tis=FakeTis(), posted=[], requests=[], permissions=Permissions(True, True))
+    monkeypatch.setattr(app, "tis", state.tis)
+    monkeypatch.setattr(app, "EventTap", FakeTap)
+    monkeypatch.setattr(app, "FocusWatcher", FakeFocus)
+    monkeypatch.setattr(app, "load_dictionaries",
+                        lambda: {"us": FakeDict("hello"), "ru": FakeDict("привет")})
+    real = app.MacEmitter
+    monkeypatch.setattr(app, "MacEmitter", lambda layouts, on_edit: real(
+        layouts, post=state.posted.append, on_edit=on_edit, caps_lock=lambda: False,
+        sleep=lambda seconds: None))
+    monkeypatch.setattr(permissions, "check", lambda: state.permissions)
+    monkeypatch.setattr(permissions, "request_accessibility",
+                        lambda: state.requests.append("accessibility"))
+    monkeypatch.setattr(permissions, "request_input_monitoring",
+                        lambda: state.requests.append("input_monitoring"))
+    return state
+
+
+@pytest.fixture
+def runtime(system, tmp_path):
+    return app.build_engine(tmp_path)
+
+
+@pytest.fixture
+def service(qapp, runtime):
+    service = app.Service(runtime)
+    yield service
+    service.stop()
+
+
+def type_word(runtime, *codes):
+    now = time.monotonic
+    for code in codes:
+        runtime.tap.sink(Press(Key(code, Act.DOWN, now()), frozenset()))
+        runtime.tap.sink(Key(code, Act.UP, now()))
+
+
+def text(posted):
+    return "".join(out.text for out in posted if out.down)
+
+
+def deliver():
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.MetaCall.value)
+
+
+# --- build_engine
+
+
+def test_build_touches_nothing(system, runtime, tmp_path):
+    assert (runtime.tap.starts, runtime.focus.on, system.tis.subscribed) == (0, False, False)
+    assert system.requests == [] and system.posted == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_word_is_fixed_after_wake_up(qapp, system, runtime):
+    runtime.focus.send(EDITOR)
+    type_word(runtime, *GHBDTN, "Space")
+    assert system.posted == []  # из потока перехвата разбор не идёт
+    deliver()
+    assert text(system.posted) == "привет"
+    assert system.tis.selected == RU
+
+
+def test_queue_is_drained_in_main_thread(qapp, runtime, monkeypatch):
+    threads = []
+    monkeypatch.setattr(runtime.pump, "drain", lambda: threads.append(QThread.currentThread()))
+    thread = threading.Thread(target=lambda: runtime.tap.sink(TapLost()))
+    thread.start()
+    thread.join()
+    assert threads == []
+    deliver()
+    assert threads == [qapp.thread()]
+
+
+def test_focus_is_handled_at_once(system, runtime, monkeypatch):
+    seen = []
+    monkeypatch.setattr(runtime.engine, "handle", seen.append)
+    runtime.focus.send(EDITOR)
+    assert EDITOR in seen
+
+
+def test_macos_rules_and_user_file(system, tmp_path):
+    path = tmp_path / "Library/Application Support/MSwitcher/apps.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text('[apps]\n"org.telegram.desktop" = "off"\n')
+    runtime = app.build_engine(tmp_path)
+    for name in ("com.apple.Terminal", "org.telegram.desktop"):
+        runtime.focus.send(FocusChanged(name))
+        type_word(runtime, *GHBDTN, "Space")
+        runtime.pump.drain()
+    assert system.posted == []
+
+
+def test_engine_uses_system_symbols(system, tmp_path, monkeypatch):
+    system.tis.tables = {RU: {"Backslash": ("ё", "Ё")}}
+    monkeypatch.setattr(app, "load_dictionaries",
+                        lambda: {"us": FakeDict(), "ru": FakeDict("ёлка")})
+    runtime = app.build_engine(tmp_path)
+    runtime.focus.send(EDITOR)
+    type_word(runtime, "Backslash", "KeyK", "KeyR", "KeyF", "Space")
+    runtime.pump.drain()
+    assert text(system.posted) == "ёлка"
+
+
+def test_selection_is_not_touched_yet(system, runtime):
+    """Двойной Shift без слова: до Task 9 ничего не нажимаем."""
+    runtime.focus.send(EDITOR)
+    for act in (Act.DOWN, Act.UP, Act.DOWN, Act.UP):
+        runtime.tap.sink(Key("ShiftLeft", act, time.monotonic()))
+    runtime.pump.drain()
+    assert system.posted == []
+
+
+def test_no_dictionary(system, tmp_path, monkeypatch):
+    def fail():
+        raise LookupError(SECRET)
+
+    monkeypatch.setattr(app, "load_dictionaries", fail)
+    with pytest.raises(app.NotReady) as info:
+        app.build_engine(tmp_path)
+    assert "словар" in info.value.reason and SECRET not in info.value.reason
+
+
+def test_no_layout(system, tmp_path):
+    system.tis.enabled = [ABC]
+    with pytest.raises(app.NotReady) as info:
+        app.build_engine(tmp_path)
+    assert "русск" in info.value.reason
+
+
+# --- раскладка
+
+
+def test_layout_change_reaches_engine(system, runtime, service, monkeypatch):
+    service.start()
+    seen = []
+    monkeypatch.setattr(runtime.engine, "handle", seen.append)
+    system.tis.change(RU)
+    assert seen == [LayoutChanged("ru")]
+
+
+def test_table_follows_variant_of_same_language(system, runtime, service, monkeypatch):
+    """ABC -> США: код тот же, событие None, а символы другие."""
+    service.start()
+    tables, lost = [], []
+    monkeypatch.setattr(runtime.engine, "set_table", tables.append)
+    monkeypatch.setattr(runtime.engine, "lose_position", lambda: lost.append(True))
+    system.tis.change(US)
+    assert [table.us["KeyA"] for table in tables] == [("z", "Z")]
+    assert lost == [True]
+
+
+def test_same_table_keeps_word(system, runtime, service, monkeypatch):
+    service.start()
+    lost = []
+    monkeypatch.setattr(runtime.engine, "lose_position", lambda: lost.append(True))
+    system.tis.change(RU)
+    system.tis.change(ABC)
+    assert lost == []
+
+
+def test_layout_error_does_not_leave_callback(system, service, caplog):
+    """Исключение ушло бы в Objective-C, а оттуда с сообщением в системный журнал."""
+    service.start()
+
+    def fail():
+        raise OSError(SECRET)
+
+    system.tis.enabled_ids = fail
+    system.tis.callback()
+    assert "OSError" in caplog.text and SECRET not in caplog.text
+
+
+# --- перехват и разрешения
+
+
+def test_start_and_stop(system, runtime, service):
+    service.start()
+    assert runtime.tap.on and runtime.focus.on and system.tis.subscribed
+    assert service.listening
+    service.stop()
+    service.stop()
+    assert not (runtime.tap.on or runtime.focus.on or system.tis.subscribed)
+    assert not (service.drain_timer.isActive() or service.watch_timer.isActive())
+
+
+def test_timers(service):
+    service.start()
+    assert service.drain_timer.interval() == 250 and service.drain_timer.isActive()
+    assert service.watch_timer.interval() >= 1000 and service.watch_timer.isActive()
+
+
+def test_dead_tap_is_restarted(system, runtime, service):
+    service.start()
+    type_word(runtime, "Space", *GHBDTN)
+    runtime.tap.on = False  # поток закончился сам
+    service.watch()
+    assert runtime.tap.on
+    type_word(runtime, "Space")
+    runtime.pump.drain()
+    assert system.posted == []  # часть слова могла пройти мимо
+    type_word(runtime, *GHBDTN, "Space")
+    runtime.pump.drain()
+    assert text(system.posted) == "привет"
+
+
+def test_word_started_before_launch_is_skipped(system, runtime, service):
+    service.start()
+    type_word(runtime, *GHBDTN, "Space")
+    runtime.pump.drain()
+    assert system.posted == []
+
+
+def test_working_tap_is_left_alone(system, runtime, service):
+    service.start()
+    type_word(runtime, "Space", *GHBDTN)
+    runtime.pump.drain()
+    service.watch()
+    assert runtime.tap.starts == 1
+    type_word(runtime, "Space")
+    runtime.pump.drain()
+    assert text(system.posted) == "привет"
+
+
+def test_each_request_is_shown_once(system, runtime, service):
+    system.permissions = Permissions(False, False)
+    service.start()
+    for _ in range(3):
+        service.watch()
+    assert system.requests == ["accessibility"]
+    system.permissions = Permissions(True, False)
+    for _ in range(3):
+        service.watch()
+    assert system.requests == ["accessibility", "input_monitoring"]
+    assert runtime.tap.starts == 0  # сам запуск перехвата тоже показал бы запрос
+    system.permissions = Permissions(True, True)
+    service.watch()
+    assert runtime.tap.on
+
+
+def test_revoked_permission_stops_tap(system, runtime, service):
+    service.start()
+    system.permissions = Permissions(False, True)
+    service.watch()
+    assert not runtime.tap.on and not service.listening
+
+
+def test_permissions_are_logged_on_change_only(system, service, caplog):
+    caplog.set_level(logging.INFO)
+    service.start()
+    service.watch()
+    assert caplog.text.count("разрешения") == 1
+
+
+def test_failed_tap_is_logged_once(system, runtime, service, caplog):
+    runtime.tap.works = False
+    service.start()
+    service.watch()
+    assert caplog.text.count("перехват не запустился") == 1
+    assert runtime.tap.starts == 2
+
+
+def test_password_field_is_noticed_by_timer(system, runtime, service):
+    service.start()
+    type_word(runtime, "Space", *GHBDTN)
+    runtime.pump.drain()
+    system.tis.secure = True
+    service.drain_timer.timeout.emit()
+    system.tis.secure = False
+    type_word(runtime, "Space")
+    runtime.pump.drain()
+    assert system.posted == []
+
+
+# --- значок и один экземпляр
+
+
+def test_icon_has_only_quit(qapp, monkeypatch):
+    icon = app.StatusIcon()
+    actions = icon.contextMenu().actions()
+    assert [action.text() for action in actions] == ["Выйти"]
+    quits = []
+    monkeypatch.setattr(QApplication, "quit", lambda: quits.append(True))
+    icon = app.StatusIcon()
+    icon.contextMenu().actions()[0].trigger()
+    assert quits == [True]
+
+
+def test_icon_shows_problem(qapp):
+    icon = app.StatusIcon()
+    icon.show_state("ru", "")
+    assert icon.toolTip() == "MSwitcher: работает"
+    icon.show_state("", "нет словаря")
+    assert icon.toolTip() == "MSwitcher: нет словаря"
+    assert not icon.icon().isNull()
+
+
+def test_service_reports_state(system, service):
+    states = []
+    service.changed.connect(lambda layout, problem: states.append((layout, problem)))
+    system.permissions = Permissions(True, False)
+    service.start()
+    assert states[-1][0] == "us" and "разрешени" in states[-1][1]
+    system.permissions = Permissions(True, True)
+    service.watch()
+    assert states[-1] == ("us", "")
+    system.tis.change(RU)
+    assert states[-1] == ("ru", "")
+    count = len(states)
+    service.watch()
+    assert len(states) == count
+
+
+def test_single_instance(tmp_path):
+    first = app.lock_instance(tmp_path)
+    data = tmp_path / "Library/Application Support/MSwitcher"
+    assert stat.S_IMODE(data.stat().st_mode) == 0o700
+    assert app.lock_instance(tmp_path) is None
+    first.unlock()
+    second = app.lock_instance(tmp_path)
+    assert second is not None
+    second.unlock()
+
+
+def test_lock_failure_is_an_error(tmp_path):
+    data = tmp_path / "Library/Application Support/MSwitcher"
+    data.parent.mkdir(parents=True)
+    data.touch()  # файл на месте каталога
+    with pytest.raises(OSError):
+        app.lock_instance(tmp_path)
+
+
+def test_build_failure_becomes_reason(system, tmp_path, monkeypatch, caplog):
+    def fail(home):
+        raise RuntimeError(SECRET)
+
+    monkeypatch.setattr(app, "build_engine", fail)
+    service, problem = app.create_service(tmp_path)
+    assert service is None and problem
+    assert "RuntimeError" in caplog.text and SECRET not in caplog.text
+
+
+def test_missing_dictionary_becomes_reason(system, tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(app, "load_dictionaries", lambda: (_ for _ in ()).throw(LookupError(SECRET)))
+    service, problem = app.create_service(tmp_path)
+    assert service is None and "словар" in problem
+    assert "словар" in caplog.text and SECRET not in caplog.text

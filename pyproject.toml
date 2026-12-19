@@ -22,7 +22,11 @@ package-mode = false
 pytest = "^8.0"
 evdev = {version = "^2.0.0", markers = "sys_platform == 'linux'"}
 pyinstaller = {version = "^6.22", python = ">=3.12,<3.16", markers = "sys_platform == 'darwin'"}
-pyqt6 = "^6.12.1"
+# на macOS Qt 6.12 требует macOS 14.4, а приложение обещает работать с 14.0 (install/macos/build.sh)
+pyqt6 = [
+    {version = "^6.12.1", markers = "sys_platform != 'darwin'"},
+    {version = ">=6.11,<6.12", markers = "sys_platform == 'darwin'"},
+]
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]
