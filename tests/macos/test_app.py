@@ -96,6 +96,38 @@ class FakeDict:
         return word.lower() in self.words
 
 
+class FakeSelectionSystem:
+    """Вместо AxFocus и Pasteboard: о выделении программа не отвечает."""
+
+    def __init__(self):
+        self.answer = None
+        self.count = 0
+        self.contents = "моё"
+        self.on_sleep = lambda: None
+
+    def selected_text(self):
+        return self.answer
+
+    def sleep(self, seconds):
+        self.on_sleep()
+
+    def save(self):
+        return self.contents
+
+    def restore(self, saved):
+        self.write(saved)
+
+    def change_count(self):
+        return self.count
+
+    def text(self):
+        return self.contents
+
+    def write(self, text):
+        self.contents = text
+        self.count += 1
+
+
 @pytest.fixture
 def system(monkeypatch):
     """Всё, чем приложение касается системы, подменено."""
@@ -106,6 +138,12 @@ def system(monkeypatch):
     monkeypatch.setattr(app, "FocusWatcher", FakeFocus)
     monkeypatch.setattr(app, "load_dictionaries",
                         lambda: {"us": FakeDict("hello"), "ru": FakeDict("привет")})
+    state.selection = FakeSelectionSystem()
+    monkeypatch.setattr(app, "AxFocus", lambda: state.selection)
+    monkeypatch.setattr(app, "Pasteboard", lambda: state.selection)
+    real_selection = app.MacSelection
+    monkeypatch.setattr(app, "MacSelection", lambda *args, **kwargs: real_selection(
+        *args, sleep=state.selection.sleep, **kwargs))
     real = app.MacEmitter
     monkeypatch.setattr(app, "MacEmitter", lambda layouts, on_edit: real(
         layouts, post=state.posted.append, on_edit=on_edit, caps_lock=lambda: False,
@@ -212,13 +250,63 @@ def test_engine_uses_system_symbols(system, tmp_path, monkeypatch):
     assert text(system.posted) == "ёлка"
 
 
-def test_selection_is_not_touched_yet(system, runtime):
-    """Двойной Shift без слова: до Task 9 ничего не нажимаем."""
-    runtime.focus.send(EDITOR)
+def double_shift(runtime):
     for act in (Act.DOWN, Act.UP, Act.DOWN, Act.UP):
         runtime.tap.sink(Key("ShiftLeft", act, time.monotonic()))
     runtime.pump.drain()
+
+
+def test_selection_is_converted(system, runtime):
+    system.selection.answer = "ghbdtn"
+    runtime.focus.send(EDITOR)
+    double_shift(runtime)
+    assert text(system.posted) == "привет"
+    assert system.tis.selected == RU
+
+
+def test_no_selection_presses_nothing(system, runtime):
+    system.selection.answer = ""
+    runtime.focus.send(EDITOR)
+    double_shift(runtime)
     assert system.posted == []
+
+
+def test_selection_is_not_touched_in_secure_input(system, runtime):
+    """Защищённый ввод включился, пока программа отвечала про выделение."""
+    def answer():
+        system.tis.secure = True
+        return "ghbdtn"
+
+    system.selection.selected_text = answer
+    runtime.focus.send(EDITOR)
+    double_shift(runtime)
+    assert system.posted == []
+
+
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_typing_during_clipboard_exchange_loses_position(system, runtime, interrupted):
+    """Нажатие между Cmd+C и Cmd+V: где курсор, неизвестно, следующее слово не исправляем."""
+    selection = system.selection
+    waits = []
+
+    def on_sleep():
+        waits.append(True)
+        if len(waits) == 1:
+            if interrupted:
+                type_word(runtime, "Backspace")
+            selection.write("ghbdtn")  # ответ программы на Cmd+C
+
+    selection.on_sleep = on_sleep
+    runtime.focus.send(EDITOR)
+    double_shift(runtime)
+    assert len([out for out in system.posted if out.down]) == 2  # Cmd+C и Cmd+V
+    assert selection.contents == "моё"
+    system.posted.clear()
+    system.tis.selected = ABC
+    runtime.pump.put(LayoutChanged("us"))
+    type_word(runtime, *GHBDTN, "Space")
+    runtime.pump.drain()
+    assert text(system.posted) == ("" if interrupted else "привет")
 
 
 def test_no_dictionary(system, tmp_path, monkeypatch):

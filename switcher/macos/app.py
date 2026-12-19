@@ -29,6 +29,7 @@ from switcher.macos.paths import paths
 from switcher.macos.permissions import Permissions
 from switcher.macos.pump import Pump
 from switcher.macos.rules import MACOS_RULES
+from switcher.macos.selection import AxFocus, MacSelection, Pasteboard
 from switcher.macos.tap import EventTap, TapLost
 from switcher.ui.icon import render_icon
 
@@ -49,13 +50,6 @@ class NotReady(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
-
-
-class _NoSelection:
-    """Порт Selection до Task 9: выделения будто нет, ничего не нажимается."""
-
-    def convert_if_selected(self) -> str | None:
-        return None
 
 
 class _Wake(QObject):
@@ -99,10 +93,12 @@ def build_engine(home: Path) -> Runtime:
 
     apps, exceptions, state = paths(home)
     # движок и очередь нужны друг другу: pump появится раньше первого события
+    emitter = MacEmitter(layouts, on_edit=lambda start, end: pump.edited(start, end))
     engine = Engine(
-        emitter=MacEmitter(layouts, on_edit=lambda start, end: pump.edited(start, end)),
+        emitter=emitter,
         layouts=layouts,
-        selection=_NoSelection(),
+        selection=MacSelection(emitter, layouts, AxFocus(), Pasteboard(),
+                               secure_input=tis.secure_input),
         dicts=dicts,
         rules=AppRules.load(apps, MACOS_RULES),
         exceptions=ExceptionStore(exceptions),
