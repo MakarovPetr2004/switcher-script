@@ -8,6 +8,8 @@ from switcher.core.keymap import PC_TABLE, KeyTable
 US_IDS = ("com.apple.keylayout.ABC", "com.apple.keylayout.US")
 RU_IDS = ("com.apple.keylayout.Russian", "com.apple.keylayout.RussianWin")
 
+LAYOUT_NAMES = {"us": "ABC", "ru": "Русская"}  # как они названы в настройках клавиатуры
+
 _IDS = {"us": US_IDS, "ru": RU_IDS}
 _CODES = {source_id: code for code, ids in _IDS.items() for source_id in ids}
 

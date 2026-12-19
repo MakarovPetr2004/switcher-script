@@ -602,6 +602,73 @@ def test_failed_tap_offers_restart(system, runtime, service):
     assert service.needs_setup and not service.needs_restart
 
 
+@pytest.fixture
+def clock(monkeypatch):
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(service_module, "time", SimpleNamespace(monotonic=lambda: clock.now),
+                        raising=False)
+    return clock
+
+
+def attempts(runtime, service, clock, seconds):
+    """Таймер службы отработал столько секунд; паузы перед каждой новой попыткой."""
+    pauses, last = [], clock.now
+    for _ in range(seconds // 2):
+        clock.now += 2
+        starts = runtime.tap.starts
+        service.watch()
+        if runtime.tap.starts > starts:
+            pauses.append(clock.now - last)
+            last = clock.now
+    return pauses
+
+
+def test_failed_tap_is_retried_less_often(system, runtime, service, clock):
+    """Зависший запуск держит главный поток: меню должно успевать отвечать."""
+    runtime.tap.works = False
+    service.start()
+    assert attempts(runtime, service, clock, 90) == [2, 4, 8, 16, 30, 30]
+
+
+def test_changes_are_noticed_between_attempts(system, runtime, service, clock):
+    runtime.tap.works = False
+    service.start()
+    attempts(runtime, service, clock, 30)
+    starts = runtime.tap.starts
+    system.tis.enabled = [ABC]
+    service.watch()
+    assert runtime.control.state().reason == "Нет раскладки «Русская»"
+    system.permissions = Permissions(True, False)
+    service.watch()
+    assert runtime.control.state().reason == "Нужно разрешение «Мониторинг ввода»"
+    assert runtime.tap.starts == starts
+
+
+@pytest.mark.parametrize("event", ["permission", "wake", "success"])
+def test_retry_pause_is_reset(system, runtime, service, clock, event):
+    runtime.tap.works = False
+    service.start()
+    attempts(runtime, service, clock, 30)
+    starts = runtime.tap.starts
+    if event == "permission":
+        system.permissions = Permissions(True, False)
+        service.watch()
+        system.permissions = Permissions(True, True)
+        service.watch()
+    elif event == "wake":
+        system.wake.callback()
+    else:
+        runtime.tap.works = True
+        clock.now += 30
+        service.watch()
+        assert runtime.tap.on
+        runtime.tap.on = runtime.tap.works = False
+        starts = runtime.tap.starts
+        service.watch()
+    assert runtime.tap.starts == starts + 1
+    assert attempts(runtime, service, clock, 6) == [2, 4]
+
+
 def test_wake_restarts_tap(system, runtime, service):
     service.start()
     type_word(runtime, "Space", *GHBDTN)
@@ -668,7 +735,8 @@ def test_password_field_is_noticed_by_timer(system, runtime, service):
 @pytest.fixture
 def ui(service, runtime, tmp_path):
     restarts = []
-    ui = Interface(tmp_path, runtime.control, service, restart=lambda: restarts.append(True))
+    ui = Interface(tmp_path, runtime.control, service,
+                   restart=lambda: restarts.append(True) or True)
     ui.restarts = restarts
     yield ui
     for window in (ui.settings, ui.exceptions, ui.permissions):
@@ -749,13 +817,74 @@ def test_restart_is_offered_in_window_opened_later(system, runtime, service, ui)
     assert not ui.permissions.restart_button.isHidden()
 
 
-def test_permissions_window_is_new_after_success(system, runtime, service, ui):
+def start_on_second_attempt(tap):
+    """Подмена start(): первая попытка не удаётся, вторая — да."""
+    tap.starts += 1
+    tap.on = tap.starts > 1
+    return tap.on
+
+
+def test_second_attempt_succeeds_while_window_is_shown(system, service, ui, monkeypatch):
+    """Окно само повторяет попытку через ready и от её успеха закрывается."""
+    monkeypatch.setattr(FakeTap, "start", start_on_second_attempt)
+    service.start()
+    assert service.needs_restart
+    ui.show()
+    assert service.listening and ui.permissions is None
+    assert ui.tray.toolTip() == "MSwitcher: Автопереключение включено"
+
+
+def test_second_attempt_succeeds_from_menu(system, runtime, service, ui, monkeypatch):
+    service.start()
+    ui.show()
+    runtime.tap.on, runtime.tap.starts = False, 0
+    monkeypatch.setattr(FakeTap, "start", start_on_second_attempt)
+    service.watch()
+    assert service.needs_restart
+    choose(ui, "Настройки")
+    assert service.listening and ui.permissions is None
+    choose(ui, "Настройки")
+    assert ui.settings.isVisible()
+
+
+def test_quit_item(system, service, runtime, tmp_path, monkeypatch):
+    quits = []
+    monkeypatch.setattr(QApplication, "quit", lambda: quits.append(True))  # до создания меню
+    ui = Interface(tmp_path, runtime.control, service, restart=lambda: True)
+    choose(ui, "Выйти")
+    assert quits == [True]
+
+
+def test_icon_is_drawn_in_any_state(system, service, ui):
+    service.start()
+    working = ui.tray.icon()
+    system.permissions = Permissions(True, False)
+    service.watch()
+    broken = ui.tray.icon()
+    assert not working.isNull() and not broken.isNull()
+    assert working.pixmap(22, 22).toImage() != broken.pixmap(22, 22).toImage()
+
+
+def test_failed_restart_is_explained(system, runtime, service, tmp_path, monkeypatch):
+    """Помощник не запустился: кнопка не должна молчать."""
+    monkeypatch.setattr(bundle, "reopen_after_exit", lambda: False)
+    runtime.tap.works = False
+    ui = Interface(tmp_path, runtime.control, service, app.restart)
+    service.start()
+    ui.show()
+    ui.permissions.restart_button.click()
+    assert ui.permissions.restart_hint.isVisible()
+    ui.permissions.close()
+
+
+def test_permissions_window_is_new_after_success(system, runtime, service, ui, clock):
     """Прежнее окно помнило бы неудачу перехвата, которой больше нет."""
     runtime.tap.works = False
     service.start()
     ui.show()
     first = ui.permissions
     runtime.tap.works = True
+    clock.now += 4  # показ окна уже потратил вторую попытку, дальше пауза
     service.watch()
     assert ui.permissions is None
     runtime.tap.on = False
@@ -790,7 +919,7 @@ def test_restart_quits_only_if_app_will_reopen(monkeypatch, reopened):
     quits = []
     monkeypatch.setattr(bundle, "reopen_after_exit", lambda: reopened)
     monkeypatch.setattr(QApplication, "quit", lambda: quits.append(True))
-    app.restart()
+    assert app.restart() is reopened
     assert quits == [True] * reopened
 
 
@@ -873,16 +1002,22 @@ class FakeApplication:
     """Вместо QApplication: цикл событий не крутится, exec сразу возвращается."""
 
     quit = staticmethod(lambda: None)
+    announces_quit = False  # True — exec шлёт aboutToQuit, как настоящий
 
     def __init__(self, argv):
         self.argv = argv
-        self.aboutToQuit = SimpleNamespace(connect=lambda slot: None)
+        self.quit_slots = []
+        self.aboutToQuit = SimpleNamespace(connect=self.quit_slots.append)
         FakeApplication.last = self
 
     def exec(self):
         assert self.themed
         self.tooltip = FakeApplication.ui.tray.toolTip()
         self.service_listens = FakeApplication.ui.tap_is_on()
+        if self.announces_quit:
+            for slot in self.quit_slots:
+                slot()
+            self.listens_after_quit = FakeApplication.ui.tap_is_on()
         return 0
 
 
@@ -923,6 +1058,20 @@ def test_quit_stops_tap(system, run_main):
     application = run_main()[1]
     assert application.service_listens
     assert not FakeApplication.ui.tap_is_on()
+
+
+def test_about_to_quit_stops_tap(system, run_main, monkeypatch):
+    """При выходе из системы exec может и не вернуться: останавливает сам сигнал."""
+    monkeypatch.setattr(FakeApplication, "announces_quit", True)
+    application = run_main()[1]
+    assert application.service_listens and not application.listens_after_quit
+
+
+def test_main_survives_success_of_second_attempt(system, run_main, monkeypatch):
+    monkeypatch.setattr(FakeTap, "start", start_on_second_attempt)
+    code, application, _ = run_main()
+    assert code == 0 and application.service_listens
+    assert application.tooltip == "MSwitcher: Автопереключение включено"
 
 
 def test_main_without_dictionary(system, run_main, monkeypatch):

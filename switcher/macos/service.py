@@ -1,6 +1,7 @@
 """Работа приложения: подписки, таймеры и перехват, который идёт, только когда всё на месте."""
 
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -11,7 +12,7 @@ from switcher.core.guard import log_failure
 from switcher.macos import permissions, tis, wake
 from switcher.macos.control import EngineControl
 from switcher.macos.focus import FocusWatcher
-from switcher.macos.layouts import MacLayouts
+from switcher.macos.layouts import LAYOUT_NAMES, MacLayouts
 from switcher.macos.permissions import Permissions
 from switcher.macos.pump import Pump
 from switcher.macos.tap import EventTap, TapLost
@@ -20,8 +21,10 @@ log = logging.getLogger("switcher")
 
 DRAIN_MS = 250  # защищённый ввод событий не присылает: вход в него замечает таймер
 WATCH_MS = 2000  # разрешения, набор раскладок и перехват, который закончился сам
-
-_LAYOUT_NAMES = {"us": "ABC", "ru": "Русская"}
+# Секунды между неудачными запусками перехвата. Первый повтор — сразу, при ближайшей проверке;
+# дальше пауза удваивается: зависший запуск держит главный поток, и меню не успевало бы отвечать.
+RETRY_FIRST = 4.0
+RETRY_LIMIT = 30.0
 
 
 class Delayed:
@@ -63,7 +66,7 @@ def _permissions_problem(status: Permissions) -> str:
 
 
 def _layouts_problem(missing: list[str]) -> str:
-    names = " и ".join(f"«{_LAYOUT_NAMES[code]}»" for code in missing)
+    names = " и ".join(f"«{LAYOUT_NAMES[code]}»" for code in missing)
     if not names:
         return ""
     return f"{'Нет раскладки' if len(missing) == 1 else 'Нет раскладок'} {names}"
@@ -76,7 +79,7 @@ class Service(QObject):
     """
 
     changed = pyqtSignal(str, str)  # раскладка и что мешает работать ("" — ничего)
-    tap_failed = pyqtSignal()  # всё на месте, а перехват не запускается; на каждую попытку
+    tap_failed = pyqtSignal()  # всё на месте, а перехват не запускается; на каждую проверку
 
     def __init__(self, runtime: Runtime, located: bool = True) -> None:
         super().__init__()
@@ -87,6 +90,8 @@ class Service(QObject):
         self._permissions: Permissions | None = None
         self._obstacle = ""  # чего не хватает от человека
         self._tap_failed = False
+        self._retry_at = float("-inf")  # раньше перехват снова не пробовать
+        self._retry_pause = 0.0
         self._state: tuple[str, str] | None = None
         self.drain_timer = QTimer(self)
         self.drain_timer.setInterval(DRAIN_MS)
@@ -153,6 +158,7 @@ class Service(QObject):
         if self._obstacle:
             # без разрешения перехват не пробуем: сама попытка может показать системное окно
             self._tap_failed = False
+            self._reset_retry()
             self._stop_tap()
         elif not self.listening:
             self._start_tap()
@@ -165,13 +171,22 @@ class Service(QObject):
             return "Перенесите MSwitcher в «Программы» и откройте оттуда"
         return _permissions_problem(status) or _layouts_problem(self.missing_layouts())
 
+    def _reset_retry(self) -> None:
+        self._retry_at = float("-inf")
+        self._retry_pause = 0.0
+
     def _start_tap(self) -> None:
+        if time.monotonic() < self._retry_at:
+            return
         if not self._runtime.tap.start():
             if not self._tap_failed:
                 log.error("перехват не запустился")
             self._tap_failed = True
+            self._retry_at = time.monotonic() + self._retry_pause  # от конца попытки
+            self._retry_pause = min(self._retry_pause * 2 or RETRY_FIRST, RETRY_LIMIT)
             return
         self._tap_failed = False
+        self._reset_retry()
         log.info("перехват запущен")
         # начало слова могло пройти мимо; после разбора очереди, иначе её сброс снимет метку
         self._runtime.pump.drain()
@@ -202,6 +217,7 @@ class Service(QObject):
     def _on_wake(self) -> None:
         """Mac проснулся: перехват после сна мог перестать получать события."""
         try:
+            self._reset_retry()
             self._stop_tap()
             self.watch()
         except Exception as exc:

@@ -24,7 +24,7 @@ class Interface:
     называет control."""
 
     def __init__(self, home: Path, control: Control, service: Service | None,
-                 restart: Callable[[], None]) -> None:
+                 restart: Callable[[], bool]) -> None:
         self._service = service
         self._restart = restart
         apps_path, words_path, _ = paths(home)
@@ -61,9 +61,11 @@ class Interface:
                 missing_layouts=service.missing_layouts, location_ok=lambda: service.located,
                 restart=self._restart)
             self.permissions.ready.connect(service.watch)  # не ждать таймера службы
-            if service.needs_restart:
-                self.permissions.offer_restart()
-        present(self.permissions)
+        window = self.permissions
+        present(window)
+        # только после показа: отсюда через ready перехват пробуют снова, и успех удаляет окно
+        if service.needs_restart and self.permissions is window:
+            window.offer_restart()
 
     def _on_changed(self, _layout: str, problem: str) -> None:
         # заработало: окно больше не нужно, а для следующего раза годится только новое —

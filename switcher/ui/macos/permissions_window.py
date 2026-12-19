@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (
 )
 
 from switcher import APP_NAME
+from switcher.macos.layouts import LAYOUT_NAMES
 from switcher.macos.permissions import Kind, Permissions
 
 TITLE = APP_NAME
@@ -19,7 +20,6 @@ _ROWS: dict[Kind, str] = {
     "accessibility": "Универсальный доступ — печатать исправление",
     "input_monitoring": "Мониторинг ввода — видеть нажатия",
 }
-_LAYOUT_NAMES = {"us": "ABC", "ru": "Русская"}
 
 
 def _label(text: str = "", name: str = "") -> QLabel:
@@ -64,6 +64,8 @@ class PermissionsWindow(QWidget):
     владелец зовёт offer_restart(). Предложение действует, пока не пропадёт «Мониторинг ввода»;
     после новой неудачи владелец зовёт offer_restart() снова. Перехват заработал, а окно нужно
     показать ещё раз — владелец создаёт его заново.
+
+    restart возвращает False, если перезапустить не вышло: окно просит сделать это руками.
     """
 
     ready = pyqtSignal()
@@ -71,15 +73,17 @@ class PermissionsWindow(QWidget):
     def __init__(self, check: Callable[[], Permissions], request: Callable[[Kind], None],
                  open_settings: Callable[[Kind], None],
                  missing_layouts: Callable[[], Sequence[str]],
-                 location_ok: Callable[[], bool], restart: Callable[[], None],
+                 location_ok: Callable[[], bool], restart: Callable[[], bool],
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._check = check
         self._request = request
         self._open_settings = open_settings
+        self._restart = restart
         self._missing_layouts = missing_layouts
         self._location_ok = location_ok
         self._tap_failed = False
+        self._restart_failed = False
         self._ready_sent = False
         self.setWindowTitle(TITLE)
         self.setFixedWidth(WIDTH)
@@ -94,7 +98,8 @@ class PermissionsWindow(QWidget):
                      for kind, text in _ROWS.items()}
         self.layouts_label = _label(name="danger")
         self.restart_button = QPushButton("Перезапустить")
-        self.restart_button.clicked.connect(lambda: restart())
+        self.restart_button.clicked.connect(self._on_restart)
+        self.restart_hint = _label(f"Закройте {APP_NAME} и откройте его снова", "danger")
 
         self.permissions_box = QWidget()
         box = QVBoxLayout(self.permissions_box)
@@ -107,6 +112,7 @@ class PermissionsWindow(QWidget):
         box.addWidget(_label("Нажатия не сохраняются и никуда не отправляются"))
         box.addWidget(_label("После второго разрешения macOS попросит перезапустить "
                              f"{APP_NAME} — согласитесь"))
+        box.addWidget(self.restart_hint)
         box.addWidget(self.restart_button, alignment=Qt.AlignmentFlag.AlignRight)
         body = QVBoxLayout()
         body.setContentsMargins(40, 28, 40, 28)
@@ -143,12 +149,14 @@ class PermissionsWindow(QWidget):
         for kind, row in self.rows.items():
             row.set_granted(getattr(permissions, kind))
         self.layouts_label.setText("\n".join(
-            f"Добавьте раскладку «{_LAYOUT_NAMES[code]}» в настройках клавиатуры"
+            f"Добавьте раскладку «{LAYOUT_NAMES[code]}» в настройках клавиатуры"
             for code in missing))
         self.layouts_label.setHidden(not missing)
         if not permissions.input_monitoring:
-            self._tap_failed = False  # право выдадут заново — прежняя неудача ничего не значит
+            # право выдадут заново — прежние неудачи ничего не значат
+            self._tap_failed = self._restart_failed = False
         self.restart_button.setVisible(self._tap_failed)
+        self.restart_hint.setVisible(self._restart_failed)
         self._fit_height()
         return location_ok and permissions.ok and not missing
 
@@ -169,6 +177,10 @@ class PermissionsWindow(QWidget):
         self.timer.stop()
         self._shown_timer.stop()
         super().hideEvent(event)
+
+    def _on_restart(self) -> None:
+        self._restart_failed = not self._restart()
+        self._update_state()
 
     def _open(self, kind: Kind) -> None:
         self._request(kind)

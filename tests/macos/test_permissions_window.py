@@ -20,10 +20,15 @@ class System:
         self.location = True
         self.checks = 0
         self.calls = []
+        self.restarts = True
 
     def check(self):
         self.checks += 1
         return self.permissions
+
+    def restart(self):
+        self.calls.append("restart")
+        return self.restarts
 
     def grant(self, accessibility=True, input_monitoring=True):
         self.permissions = Permissions(accessibility, input_monitoring)
@@ -41,7 +46,7 @@ def make_window(system):
         open_settings=lambda kind: system.calls.append(("settings", kind)),
         missing_layouts=lambda: system.missing,
         location_ok=lambda: system.location,
-        restart=lambda: system.calls.append("restart"),
+        restart=system.restart,
     )
     window.emitted = []
     window.ready.connect(lambda: window.emitted.append(True))
@@ -114,6 +119,25 @@ def test_window_offers_restart(window, system):
     system.grant(input_monitoring=False)  # без права перезапуск не поможет
     window.refresh()
     assert window.restart_button.isHidden()
+
+
+def test_window_explains_failed_restart(window, system):
+    hint = "Закройте MSwitcher и откройте его снова"
+    system.grant()
+    window.offer_restart()
+    window.restart_button.click()
+    assert hint not in visible_texts(window)
+    system.restarts = False
+    window.restart_button.click()
+    assert hint in visible_texts(window)
+    window.refresh()
+    assert hint in visible_texts(window)  # таймер подсказку не прячет
+
+    system.grant(input_monitoring=False)
+    window.refresh()
+    system.grant()
+    window.offer_restart()
+    assert hint not in visible_texts(window)  # новая неудача — новая попытка
 
 
 @pytest.mark.parametrize(("missing", "lines"), [

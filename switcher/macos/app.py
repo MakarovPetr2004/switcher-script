@@ -149,10 +149,13 @@ def give_way(home: Path, lock: QLockFile, leave: Callable[[], None]) -> QTimer:
     return timer
 
 
-def restart() -> None:
-    """«Перезапустить»: выйти, а новый экземпляр откроется, когда блокировка освободится."""
-    if bundle.reopen_after_exit():
-        QApplication.quit()
+def restart() -> bool:
+    """«Перезапустить»: выйти, а новый экземпляр откроется, когда блокировка освободится.
+    False — открыть его некому, поэтому и не выходим."""
+    if not bundle.reopen_after_exit():
+        return False
+    QApplication.quit()
+    return True
 
 
 def create_service(home: Path, located: bool = True) -> tuple[Service | None, str]:
