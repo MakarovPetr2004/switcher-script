@@ -46,6 +46,8 @@ class Desktop:
         self.now = 0.0
         self.answers = []  # когда программа ответит на каждый Cmd+C
         self.typed = []
+        self.typed_layouts = []
+        self.keyless = ""  # символы, для которых в раскладке нет клавиши
         self.combos = []
         self.pasted = []
         self.restored = 0
@@ -74,8 +76,12 @@ class Desktop:
         return self.symbols
 
     # emitter
-    def type_text(self, text):
+    def type_text(self, text, layout):
+        if not set(self.keyless).isdisjoint(text):
+            return False
         self.typed.append(text)
+        self.typed_layouts.append(layout)
+        return True
 
     def combo(self, *codes):
         if codes == self.fail_on:
@@ -149,7 +155,7 @@ def test_ax_text_is_typed_without_clipboard():
 def test_russian_becomes_english():
     desktop = Desktop(ax="руддщ")
     assert desktop.convert() == "us"
-    assert desktop.typed == ["hello"]
+    assert (desktop.typed, desktop.typed_layouts) == (["hello"], ["us"])
 
 
 def test_ax_empty_means_no_selection():
@@ -172,6 +178,16 @@ def test_multiline_goes_through_clipboard(separator):
     assert desktop.typed == []
     assert desktop.combos == [PASTE]  # текст уже известен, копировать незачем
     assert desktop.pasted == [{"text": f"привет{separator}мир"}]
+    assert desktop.clipboard == PNG
+
+
+def test_text_without_keys_goes_through_clipboard():
+    """Хоть один символ не набрать — весь перевод вставляется, а не половина."""
+    desktop = Desktop(ax="ghbdtn — vbh")
+    desktop.keyless = "—"
+    assert desktop.convert() == "ru"
+    assert desktop.typed == [] and desktop.combos == [PASTE]
+    assert desktop.pasted == [{"text": "привет — мир"}]
     assert desktop.clipboard == PNG
 
 
@@ -309,6 +325,66 @@ def test_foreign_change_during_save_is_kept(ax):
     assert desktop.convert() is None
     assert desktop.combos == []
     assert (desktop.clipboard, desktop.restored) == ({"text": "чужое"}, 0)
+
+
+@pytest.mark.parametrize("ax", ["a\tb", None])
+def test_human_action_during_save_stops_exchange(ax):
+    """Это мог быть Cmd+C, на который программа ещё не ответила."""
+    desktop = Desktop(ax=ax, selected={"text": "ghbdtn"})
+    desktop.on_save = lambda: setattr(desktop, "activity", 1)
+    assert desktop.convert() is None
+    assert desktop.combos == []
+    assert (desktop.clipboard, desktop.count) == (PNG, 7)
+
+
+def copy_by_human(desktop, contents):
+    """Человек нажал Cmd+C, пока мы ждём ответа программы, и она ответила ему."""
+    def sleep(seconds):
+        desktop.now += seconds
+        if not desktop.activity:
+            desktop.activity += 1
+            desktop.put(contents)
+
+    desktop.sleep = sleep
+
+
+def test_human_copy_during_exchange_is_kept():
+    desktop = Desktop()
+    copy_by_human(desktop, {"public.png": b"mine"})
+    assert desktop.convert() is None
+    assert (desktop.clipboard, desktop.restored) == ({"public.png": b"mine"}, 0)
+
+
+def test_human_copy_before_secure_input_is_kept():
+    desktop = Desktop()
+    copy_by_human(desktop, {"text": "моё"})
+    desktop.secure = lambda: desktop.activity > 0
+    assert desktop.convert() is None
+    assert (desktop.clipboard, desktop.restored) == ({"text": "моё"}, 0)
+
+
+def test_own_text_is_removed_after_human_action():
+    """В буфере всё ещё наш перевод: что бы человек ни нажал, возвращать можно."""
+    desktop = Desktop(selected={"text": "ghbdtn"})
+    desktop.on_paste = lambda: setattr(desktop, "activity", 1)
+    assert desktop.convert() == "ru"
+    assert desktop.clipboard == PNG
+
+
+def test_failed_write_after_human_action_restores():
+    """Буфер очистили мы сами, а не человек."""
+    desktop = Desktop(selected={"text": "ghbdtn"}, copy_after=0.02)
+    sleep = desktop.sleep
+
+    def press(seconds):
+        desktop.activity = 1
+        sleep(seconds)
+
+    desktop.sleep = press
+    desktop.fail_on = "write"
+    with pytest.raises(OSError):
+        desktop.convert()
+    assert desktop.clipboard == PNG
 
 
 # --- программа ответила на Cmd+C слишком поздно

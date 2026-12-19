@@ -8,23 +8,17 @@
 
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 
 import Quartz
 
-from switcher.core.keymap import Stroke, char
+from switcher.core.keymap import KeyTable, Stroke, char
 from switcher.macos.codes import CODE_TO_KEYCODE
 from switcher.macos.layouts import MacLayouts
 from switcher.macos.tap import MAGIC
 
 KEY_DELAY = 0.001  # пауза после каждого события клавиши: программа успевает их разобрать
-
-_TEXT_UNITS = 20  # столько единиц UTF-16 в одном событии; строку длиннее система может обрезать
-
-# Код для готового текста, клавиши с ним нет. Программа, которая смотрит на код вместо текста,
-# не сделает ничего: 0 она приняла бы за букву A, а пробел стёр бы выделение.
-_TEXT_KEYCODE = 0xFF
 
 _CAPS_LOCK = Quartz.kCGEventFlagMaskAlphaShift
 
@@ -84,7 +78,8 @@ def post_event(out: Out) -> None:
         raise OSError("система не создала событие")
     Quartz.CGEventSetFlags(event, out.flags)
     if out.text:
-        Quartz.CGEventKeyboardSetUnicodeString(event, _units(out.text), out.text)
+        units = len(out.text.encode("utf-16-le")) // 2
+        Quartz.CGEventKeyboardSetUnicodeString(event, units, out.text)
     Quartz.CGEventSetIntegerValueField(event, Quartz.kCGEventSourceUserData, MAGIC)
     Quartz.CGEventPost(Quartz.kCGSessionEventTap, event)
 
@@ -95,22 +90,15 @@ def caps_lock_on() -> bool:
     return bool(flags & _CAPS_LOCK)
 
 
-def _units(text: str) -> int:
-    return len(text.encode("utf-16-le")) // 2
-
-
-def _chunks(text: str) -> Iterator[str]:
-    """Части до _TEXT_UNITS единиц UTF-16; символ из двух единиц не разрывается."""
-    chunk, size = "", 0
-    for symbol in text:
-        units = _units(symbol)
-        if size + units > _TEXT_UNITS:
-            yield chunk
-            chunk, size = "", 0
-        chunk += symbol
-        size += units
-    if chunk:
-        yield chunk
+def _strokes_for(text: str, layout: str, table: KeyTable) -> list[Stroke] | None:
+    """Клавиши, которые дают этот текст в раскладке; хоть одной нет — None."""
+    keys: dict[str, Stroke] = {}
+    for shift in (False, True):  # символ есть на двух клавишах — берём ту, что без Shift
+        for code in table.us:
+            stroke = Stroke(code, shift)
+            keys.setdefault(char(stroke, layout, table) or "", stroke)
+    strokes = [keys.get(symbol) for symbol in text]
+    return None if None in strokes else strokes
 
 
 def _tap(keycode: int, flags: int = 0, text: str = "") -> list[Out]:
@@ -185,10 +173,28 @@ class MacEmitter:
             self._send([Out(k, True, flags, "") for k in keycodes]
                        + [Out(k, False, flags, "") for k in reversed(keycodes)])
 
-    def type_text(self, text: str) -> None:
-        """Напечатать готовый текст, не глядя на раскладку."""
+    def type_text(self, text: str, layout: str) -> bool:
+        """Напечатать готовый текст клавишами раскладки layout; она остаётся выбранной.
+
+        False — для какого-то символа клавиши нет: ничего не напечатано, раскладка прежняя.
+        События без настоящего кода клавиши программы отбрасывают, поэтому иначе никак.
+        Регистр — как в тексте: Caps Lock на него не влияет.
+        """
         with _without_keys():
-            self._send([out for chunk in _chunks(text) for out in _tap(_TEXT_KEYCODE, 0, chunk)])
+            previous = self._layouts.current()  # до table, как и в replace
+            strokes = _strokes_for(text, layout, self._layouts.table())
+            if strokes is None:
+                return False
+            events = [out for stroke, symbol in zip(strokes, text)
+                      for out in _stroke_tap(stroke, symbol, caps=False)]
+            self._layouts.set(layout)
+            try:
+                self._send(events)
+            except Exception:
+                with suppress(Exception):  # важнее причина, по которой не напечатали
+                    self._layouts.set(previous)  # о новой раскладке движок не узнает
+                raise
+            return True
 
     def _send(self, events: list[Out]) -> None:
         if not events:

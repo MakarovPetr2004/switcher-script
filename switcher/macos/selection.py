@@ -117,8 +117,10 @@ class MacSelection:
         if text is None or len(text) > MAX_TYPED or not _NOT_TYPED.isdisjoint(text):
             return self._through_clipboard(text)
         result = self._convert(text)
-        self._emitter.type_text(result)
-        return result_language(result)
+        language = result_language(result)
+        if not self._emitter.type_text(result, language):
+            return self._through_clipboard(text)
+        return language
 
     def _convert(self, text: str) -> str:
         return convert_text(text, mapping=self._layouts.table().en_to_ru())
@@ -126,16 +128,18 @@ class MacSelection:
     def _through_clipboard(self, text: str | None) -> str | None:
         """Вставить перевод через буфер; text None — сначала скопировать выделение."""
         self._settle()  # ответ на прошлый Cmd+C мог уже прийти: это не буфер человека
+        activity = self._activity()
         before = self._pasteboard.change_count()
         saved = self._pasteboard.save()
-        # большой буфер читается долго: за это время он и поле ввода могли смениться
-        if self._pasteboard.change_count() != before or self._secure_input():
+        # большой буфер читается долго: за это время он и поле ввода могли смениться, а ответ
+        # программы на Cmd+C человека — ещё не прийти
+        if (self._pasteboard.change_count() != before or self._activity() != activity
+                or self._secure_input()):
             return None
         # ждать прошлых ответов дальше будем вместе с новым: буфер человека тот же самый
         previous, self._unanswered = self._unanswered, None
         answers = previous.answers if previous else 0
-        activity = self._activity()
-        copying, written = text is None, None
+        copying, writing, written = text is None, False, None
         try:
             if text is None:
                 text = self._copy(before)
@@ -144,6 +148,7 @@ class MacSelection:
             result = self._convert(text)
             if self._secure_input():
                 return None
+            writing = True
             self._pasteboard.write(result)
             written = self._pasteboard.change_count()
             if self._secure_input():
@@ -155,8 +160,12 @@ class MacSelection:
             count = self._pasteboard.change_count()
             if copying and count == before:
                 answers += 1
-            # не менялся — возвращать нечего; после нашей записи сменился ещё раз — там уже чужое
-            if count != before and written in (None, count):
+            if writing:  # после нашей записи сменился ещё раз — там уже чужое
+                ours = written in (None, count)
+            else:  # ответ на наш Cmd+C или на Cmd+C человека, если он успел что-то нажать
+                ours = self._activity() == activity
+            # не менялся — возвращать нечего
+            if count != before and ours:
                 self._pasteboard.restore(saved)
                 count = self._pasteboard.change_count()
             elif written is not None:

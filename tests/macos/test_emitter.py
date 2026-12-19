@@ -31,6 +31,11 @@ class FakeLayouts:
         self.layout = layout
         self.symbols = table
         self.calls = []
+        self.on_set = lambda: None
+
+    def set(self, code):
+        self.on_set()
+        self.layout = code
 
     def current(self):
         self.calls.append("current")
@@ -174,46 +179,90 @@ def test_combo_knows_every_modifier(code):
 
 # --- type_text
 
-def units(text):
-    return len(text.encode("utf-16-le")) // 2
+APPLE = KeyTable(us=PC_TABLE.us, ru={**PC_TABLE.ru, "Backslash": ("ё", "Ё"), "Digit4": ("4", "%")})
+SHIFT_LEFT = SHIFT | 0x0002
 
 
-def test_type_text_chunks_keep_emoji():
-    rig = Rig()
-    rig.emitter.type_text("а" * 19 + "😀")
-    assert [text for _, _, text in rig.taps()] == ["а" * 19, "😀"]
+def test_type_text_presses_real_keys():
+    """Событие с условным кодом программы отбрасывали: нужен код клавиши, которая даёт символ."""
+    rig = Rig(FakeLayouts("us"))
+    assert rig.emitter.type_text("Да, ё", "ru") is True
+    assert rig.taps() == [
+        ("KeyL", SHIFT_LEFT, "Д"), ("KeyF", 0, "а"), ("Slash", SHIFT_LEFT, ","),
+        ("Space", 0, " "), ("Backquote", 0, "ё")]
+    assert rig.sleeps == [KEY_DELAY] * 10
 
 
-def test_type_text_fills_chunks():
-    text = "а" * 18 + "😀" + "б" * 25
-    rig = Rig()
-    rig.emitter.type_text(text)
-    chunks = [chunk for _, _, chunk in rig.taps()]
-    assert "".join(chunks) == text
-    assert [units(chunk) for chunk in chunks] == [20, 20, 5]
+def test_type_text_uses_system_table():
+    rig = Rig(FakeLayouts("us", APPLE))
+    assert rig.emitter.type_text("%", "ru")
+    assert rig.taps() == [("Digit4", SHIFT_LEFT, "%")]
 
 
-def test_type_text_key_does_nothing_by_itself():
-    rig = Rig()
-    rig.emitter.type_text("ф")
-    assert {out.flags for out in rig.sent} == {0}
-    for out in rig.sent:
-        assert out.keycode not in KEYCODE_TO_CODE
-        # система тоже не знает у этой клавиши никакого символа
-        bare = Quartz.CGEventCreateKeyboardEvent(None, out.keycode, True)
-        assert Quartz.CGEventKeyboardGetUnicodeString(bare, 20, None, None)[0] == 0
+def test_type_text_prefers_key_without_shift():
+    table = KeyTable(us={**PC_TABLE.us, "KeyA": ("a", "."), "Period": (".", ">")}, ru=PC_TABLE.ru)
+    rig = Rig(FakeLayouts("us", table))
+    assert rig.emitter.type_text(".", "us")
+    assert rig.taps() == [("Period", 0, ".")]
+
+
+def test_type_text_sets_layout_before_first_key():
+    rig = Rig(FakeLayouts("us"))
+    seen = []
+    rig.layouts.on_set = lambda: seen.append(len(rig.sent))
+    rig.emitter.type_text("привет", "ru")
+    assert (rig.layouts.layout, seen) == ("ru", [0])
+
+
+@pytest.mark.parametrize("text", [
+    "привет — мир", "привет hello", "привет😀", "и\N{COMBINING BREVE}", "а\nб"])
+def test_type_text_refuses_symbol_without_key(text):
+    """Печатать нечем: ни одной клавиши, и раскладка прежняя."""
+    rig = Rig(FakeLayouts("us"))
+    assert rig.emitter.type_text(text, "ru") is False
+    assert (rig.sent, rig.edits, rig.layouts.layout) == ([], [], "us")
+
+
+def test_type_text_ignores_caps_lock():
+    rig = Rig(FakeLayouts("us"), caps=True)
+    rig.emitter.type_text("Привет", "ru")
+    assert "".join(text for _, _, text in rig.taps()) == "Привет"
+    assert not any(flags & CAPS for _, flags, _ in rig.taps())
+
+
+def test_type_text_needs_layout():
+    """Раскладка не переключилась: выделенный текст остаётся нетронутым."""
+    def fail():
+        raise LookupError("ru")
+
+    rig = Rig(FakeLayouts("us"))
+    rig.layouts.on_set = fail
+    with pytest.raises(EmitterError) as info:
+        rig.emitter.type_text("привет", "ru")
+    assert str(info.value) == "печать: LookupError"
+    assert rig.sent == [] and rig.edits == []
+
+
+def test_type_text_failure_returns_layout():
+    """О новой раскладке движок ещё не знает: оставить её значило бы разойтись с ним."""
+    rig = Rig(FakeLayouts("us"), fail_at=3)
+    with pytest.raises(EmitterError) as info:
+        rig.emitter.type_text("привет", "ru")
+    assert_silent(info)
+    assert rig.layouts.layout == "us"
+    assert rig.edits == [(100.0, 103.0)]
 
 
 def test_type_text_empty_sends_nothing():
     rig = Rig()
-    rig.emitter.type_text("")
+    assert rig.emitter.type_text("", "ru") is True
     assert rig.sent == [] and rig.edits == []
 
 
 # --- окно правки и ошибки
 
 @pytest.mark.parametrize("act", [
-    lambda e: e.replace(1, [G]), lambda e: e.combo("MetaLeft", "KeyV"), lambda e: e.type_text("ф"),
+    lambda e: e.replace(1, [G]), lambda e: e.combo("MetaLeft", "KeyV"), lambda e: e.type_text("ф", "ru"),
 ])
 def test_on_edit_reports_window(act):
     rig = Rig()
