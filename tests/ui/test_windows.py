@@ -20,6 +20,7 @@ import switcher  # noqa: E402
 from switcher.core.program_exceptions import ProgramExceptions  # noqa: E402
 from switcher.core.store import ExceptionStore  # noqa: E402
 from switcher.ui import app as tray_app  # noqa: E402
+from switcher.ui.app import setup_app  # noqa: E402
 from switcher.ui.app_picker import AppPicker  # noqa: E402
 from switcher.ui.control import State  # noqa: E402
 from switcher.ui.exceptions_window import ExceptionsWindow  # noqa: E402
@@ -203,6 +204,43 @@ def test_settings_texts_version_and_buttons(qapp, tmp_path):
     assert window.minimumWidth() == window.maximumWidth() == 720
     window.exceptions_button.click()
     assert opened == [1]
+
+
+def test_settings_link_takes_focus_only_from_keyboard(qapp, tmp_path):
+    """Как у круглых кнопок: у ссылки без рамки фокус от щелчка (или от macOS, где
+    первый фокус получают только StrongFocus-виджеты) был бы невидим, а пробел
+    открывал бы «Исключения»."""
+    opened = []
+    window = SettingsWindow(FakeControl(), DesktopAutostart(tmp_path, EXEC),
+                            open_exceptions=lambda: opened.append(1))
+    window.show()
+    window.activateWindow()
+    qapp.processEvents()
+    try:
+        assert window.exceptions_button.focusPolicy() == Qt.FocusPolicy.TabFocus
+        QTest.mouseClick(window.exceptions_button, Qt.MouseButton.LeftButton)
+        assert opened == [1]
+        assert not window.exceptions_button.hasFocus()
+    finally:
+        window.close()
+
+
+def test_settings_link_focus_is_visible(qapp, tmp_path):
+    setup_app(qapp)  # вид ссылки задают стили приложения
+    window = SettingsWindow(FakeControl(), DesktopAutostart(tmp_path, EXEC),
+                            open_exceptions=lambda: None)
+    window.show()
+    window.activateWindow()
+    qapp.processEvents()
+    try:
+        link = window.exceptions_button
+        plain = link.grab().toImage()
+        link.setFocus(Qt.FocusReason.TabFocusReason)
+        qapp.processEvents()
+        assert link.hasFocus()
+        assert link.grab().toImage() != plain
+    finally:
+        window.close()
 
 
 def test_settings_toggles_are_round(qapp, tmp_path):

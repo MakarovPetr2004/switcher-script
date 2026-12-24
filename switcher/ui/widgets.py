@@ -109,14 +109,12 @@ class RoundToggle(QAbstractButton):
     def changeEvent(self, event) -> None:
         if event.type() == QEvent.Type.EnabledChange:
             self._update_cursor()
-            if not self.isEnabled():
-                self._hover_animation.stop()
-                self._set_hover(0.0)
         super().changeEvent(event)
 
     def enterEvent(self, event) -> None:
-        if self.isEnabled():
-            self._animate_hover(1.0)
+        # наведение отслеживается и у неактивной кнопки: рисуется только у активной
+        # (paintEvent), так что вернувшаяся под курсором кнопка подсвечена сразу
+        self._animate_hover(1.0)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:

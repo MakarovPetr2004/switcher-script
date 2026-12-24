@@ -36,6 +36,7 @@ QPushButton#link {{
     font-weight: bold; font-size: 10pt; padding: 4px 6px;
 }}
 QPushButton#link:hover {{ color: {ACCENT}; }}
+QPushButton#link:focus {{ color: {ACCENT}; text-decoration: underline; }}
 QFrame#plusMinus {{ background: {_PLUS_MINUS}; border-radius: 6px; }}
 QFrame#plusMinus QPushButton {{
     border: none; background: transparent; color: {TEXT}; font-size: 15pt;

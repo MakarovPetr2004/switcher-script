@@ -136,6 +136,18 @@ def test_disabled_does_not_light_up_on_hover(qapp):
     assert plain.grab().toImage() == hovered.grab().toImage()
 
 
+def test_reenabled_under_cursor_lights_up(qapp):
+    """Служба вернулась, пока курсор на кнопке: подсветка появляется без нового наведения."""
+    plain, hovered = RoundToggle("auto", "x"), RoundToggle("auto", "x")
+    for t in (plain, hovered):
+        t.setEnabled(False)
+        t.show()
+    _hover(hovered)
+    for t in (plain, hovered):
+        t.setEnabled(True)
+    assert plain.grab().toImage() != hovered.grab().toImage()
+
+
 def test_enabled_lights_up_on_hover(qapp):
     plain, hovered = RoundToggle("auto", "x"), RoundToggle("auto", "x")
     for t in (plain, hovered):

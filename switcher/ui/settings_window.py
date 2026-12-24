@@ -59,6 +59,8 @@ class SettingsWindow(QWidget):
         self.exceptions_button.setObjectName("link")
         self.exceptions_button.setFlat(True)
         self.exceptions_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        # как у круглых кнопок: фокус — только с клавиатуры, рамка — в стилях (#link:focus)
+        self.exceptions_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
 
         toggles = QHBoxLayout()
         toggles.setContentsMargins(40, 30, 40, 10)
