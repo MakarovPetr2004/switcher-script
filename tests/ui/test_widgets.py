@@ -2,8 +2,10 @@ import pytest
 
 pytest.importorskip("PyQt6")
 
-from PyQt6.QtCore import Qt  # noqa: E402
+from PyQt6.QtCore import QPointF, Qt  # noqa: E402
+from PyQt6.QtGui import QEnterEvent  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget  # noqa: E402
 
 from switcher.ui.widgets import RoundToggle, SegmentedControl  # noqa: E402
 
@@ -75,6 +77,71 @@ def test_disabled_looks_dimmed(qapp):
     on, off = RoundToggle("auto", "x"), RoundToggle("auto", "x")
     off.setEnabled(False)
     assert on.grab().toImage() != off.grab().toImage()
+
+
+def _focus_pair(qapp):
+    """Окно с двумя кнопками: при показе фокус получает первая (как в «Настройках»)."""
+    window = QWidget()
+    layout = QVBoxLayout(window)
+    first, second = RoundToggle("auto", "x"), RoundToggle("auto", "x")
+    layout.addWidget(first)
+    layout.addWidget(second)
+    window.show()
+    window.activateWindow()
+    qapp.processEvents()
+    return window, first, second
+
+
+def test_focus_is_visible(qapp):
+    """Пробел переключает кнопку с фокусом: фокус должен быть виден."""
+    window, first, second = _focus_pair(qapp)
+    try:
+        assert first.hasFocus() and not second.hasFocus()
+        assert first.grab().toImage() != second.grab().toImage()
+    finally:
+        window.close()
+
+
+def test_mouse_click_does_not_take_focus(qapp):
+    """Рамка фокуса — для клавиатуры: щелчок мышью её не включает."""
+    window, first, second = _focus_pair(qapp)
+    try:
+        QTest.mouseClick(second, Qt.MouseButton.LeftButton)
+        assert first.hasFocus() and not second.hasFocus()
+    finally:
+        window.close()
+
+
+def test_disabled_has_arrow_cursor(qapp):
+    t = RoundToggle("auto", "x")
+    assert t.cursor().shape() == Qt.CursorShape.PointingHandCursor
+    t.setEnabled(False)
+    assert t.cursor().shape() == Qt.CursorShape.ArrowCursor
+    t.setEnabled(True)
+    assert t.cursor().shape() == Qt.CursorShape.PointingHandCursor
+
+
+def _hover(t):
+    point = QPointF(10, 10)
+    QApplication.sendEvent(t, QEnterEvent(point, point, point))
+    t._hover_animation.setCurrentTime(t._hover_animation.duration())
+
+
+def test_disabled_does_not_light_up_on_hover(qapp):
+    plain, hovered = RoundToggle("auto", "x"), RoundToggle("auto", "x")
+    for t in (plain, hovered):
+        t.setEnabled(False)
+        t.show()
+    _hover(hovered)
+    assert plain.grab().toImage() == hovered.grab().toImage()
+
+
+def test_enabled_lights_up_on_hover(qapp):
+    plain, hovered = RoundToggle("auto", "x"), RoundToggle("auto", "x")
+    for t in (plain, hovered):
+        t.show()
+    _hover(hovered)
+    assert plain.grab().toImage() != hovered.grab().toImage()
 
 
 def test_on_and_off_look_different(qapp):

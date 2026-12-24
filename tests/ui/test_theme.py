@@ -41,8 +41,16 @@ def test_apply_theme_is_dark_and_independent_of_system_style(qapp):
 
 def test_dialogs_inherit_theme(qapp):  # Review Focus 4
     apply_theme(qapp)
-    for dialog in (QInputDialog(), QMessageBox(), AppPicker(FakeControl(), [], [])):
+    dialogs = (QInputDialog(), QMessageBox(), AppPicker(FakeControl(), [], []))
+    for dialog in dialogs:
         assert dialog.palette().color(QPalette.ColorRole.Window).name() == "#1e1f22"
+    # базовый стиль виден без стилей (их обёртка безымянна): у диалогов — Fusion приложения
+    qapp.setStyleSheet("")
+    try:
+        for dialog in dialogs:
+            assert dialog.style().name().lower() == "fusion", type(dialog).__name__
+    finally:
+        qapp.setStyleSheet(theme.STYLESHEET)
 
 
 def test_setup_app(qapp):

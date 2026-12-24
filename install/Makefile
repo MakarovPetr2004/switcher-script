@@ -6,7 +6,7 @@ LIB := /usr/local/lib/switcher
 ETC := /etc/switcher
 UNIT := /etc/systemd/system/switcher-inputd.service
 SERVICE := switcher-inputd
-DEPS := python-evdev python-dbus-fast python-pyqt6 hunspell-ru hunspell-en_us
+DEPS := python-evdev python-dbus-fast python-pyqt6 qt6-svg hunspell-ru hunspell-en_us
 
 # Пользователь, от имени которого inputd запускает демон сессии: тот, кто вызвал sudo.
 USER_NAME ?= $(SUDO_USER)

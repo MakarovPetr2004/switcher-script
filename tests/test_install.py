@@ -128,6 +128,8 @@ def test_make_install_dry_run():
     assert f"{LIB}/switcher/ui/assets/mswitcher.svg" in joined
     pacman = [l for l in lines if l.startswith("pacman -S")]
     assert len(pacman) == 1 and "python-pyqt6" in pacman[0].split()
+    # иконка окна — SVG: без модуля qt6-svg вне Plasma она пустая
+    assert "qt6-svg" in pacman[0].split()
     conf = [l for l in lines if l.endswith("/etc/switcher/inputd.conf")]
     assert len(conf) == 1 and "/someone/" in conf[0] and "-m 644" in conf[0]
     assert "systemctl enable --now switcher-inputd" in out.stdout

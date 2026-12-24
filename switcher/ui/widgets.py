@@ -1,7 +1,7 @@
 """Рисованные элементы окон: круглая кнопка-переключатель и сегменты вкладок."""
 
 from PyQt6.QtCore import (
-    QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QVariantAnimation, pyqtSignal,
+    QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QVariantAnimation, pyqtSignal,
 )
 from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QAbstractButton, QButtonGroup, QHBoxLayout, QPushButton, QWidget
@@ -17,6 +17,7 @@ _GLYPH_OFF = QColor("#6c6f75")
 _GLYPH_ON = QColor("#ffffff")
 _KINDS = ("auto", "shift", "power")
 _RADIUS = 50
+_FOCUS_GAP = 5  # рамка фокуса — кольцо вокруг круга
 _CENTER_Y = 58
 
 
@@ -43,7 +44,9 @@ class RoundToggle(QAbstractButton):
         self._hover = 0.0
         self.setText(text)
         self.setCheckable(True)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        # фокус — только с клавиатуры (Tab и первый показ окна), щелчок мышью его не берёт
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self._update_cursor()
         font = QFont(self.font())
         font.setPointSize(12)
         self.setFont(font)
@@ -98,8 +101,22 @@ class RoundToggle(QAbstractButton):
         self._hover_animation.setEndValue(target)
         self._hover_animation.start()
 
+    def _update_cursor(self) -> None:
+        """Рука — только у кнопки, которую можно нажать."""
+        self.setCursor(Qt.CursorShape.PointingHandCursor if self.isEnabled()
+                       else Qt.CursorShape.ArrowCursor)
+
+    def changeEvent(self, event) -> None:
+        if event.type() == QEvent.Type.EnabledChange:
+            self._update_cursor()
+            if not self.isEnabled():
+                self._hover_animation.stop()
+                self._set_hover(0.0)
+        super().changeEvent(event)
+
     def enterEvent(self, event) -> None:
-        self._animate_hover(1.0)
+        if self.isEnabled():
+            self._animate_hover(1.0)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
@@ -120,9 +137,13 @@ class RoundToggle(QAbstractButton):
             t = self._progress
             accent = QColor(ACCENT)
             ring = _mix(QColor(OFF), accent, t)
-            if self._hover:
+            if self._hover and self.isEnabled():
                 ring = ring.lighter(100 + round(25 * self._hover))
             c = QPointF(self.width() / 2, _CENTER_Y)
+            if self.hasFocus():
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(accent, 2))
+                p.drawEllipse(c, _RADIUS + _FOCUS_GAP, _RADIUS + _FOCUS_GAP)
             fill = QColor(accent)
             fill.setAlpha(round(40 * t))
             p.setBrush(fill)

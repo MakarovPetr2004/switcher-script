@@ -14,7 +14,7 @@ sudo -k
 
 Что делает:
 
-- ставит из pacman `python-evdev`, `python-dbus-fast`, `python-pyqt6` (для трея),
+- ставит из pacman `python-evdev`, `python-dbus-fast`, `python-pyqt6` и `qt6-svg` (для трея и его SVG-иконки),
   `hunspell-ru`, `hunspell-en_us`;
 - копирует пакет `switcher/` (вместе с `switcher/ui`), `convert_layout.py` и точки входа
   `switcher_inputd.py`, `switcher_daemon.py`, `switcher_tray.py` в `/usr/local/lib/switcher` (владелец root, каталоги 755, файлы 644,
